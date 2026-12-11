@@ -1,0 +1,32 @@
+# Archived originals — local only, never committed
+archive/
+
+# Secrets and credentials
+.env
+kaggle.json
+*credentials*.json
+*credentials*.pem
+*.key
+
+# Virtual environment and Python caches
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Corpus, indexes, and local database (rebuildable from src/data/)
+data/
+*.db
+*.parquet
+*.faiss
+*.pkl
+*.npy
+
+# Logs and notebook checkpoints
+logs/
+.ipynb_checkpoints/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+.vscode/
