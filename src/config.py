@@ -1,0 +1,60 @@
+"""Project configuration: locked Step-5 slice + pipeline knobs (architecture.md §5)."""
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def norm_cpc(s: str) -> str:
+    """Normalise a CPC label/prefix: uppercase, no spaces, no slashes.
+
+    HUPD labels look like ``A61K3334`` (subgroup digits concatenated), so
+    prefixes must be normalised the same way or startswith matching silently fails.
+    """
+    return re.sub(r"[\s/]", "", str(s)).upper()
+
+
+@dataclass(frozen=True)
+class Cfg:
+    # --- Locked Step-5 slice (full-metadata counts, see notebooks/01) ---
+    slice_name: str = "medical imaging"
+    cpc_prefixes: tuple[str, ...] = ("A61B6", "A61B5", "G01R33", "G06T7", "G06T11")
+    year_range: tuple[int, int] = (2017, 2017)
+    max_patents: int = 5_000
+    max_papers: int = 5_000  # papers deferred (arXiv/Kaggle skipped for now)
+    sample_seed: int = 42
+    force_include_ids: tuple[str, ...] = ()
+    corpus_version: str = "v1-medical-2017"
+    paper_categories: tuple[str, ...] = ()
+    paper_keywords: tuple[str, ...] = ()
+
+    # --- Retrieval / pipeline knobs (architecture.md §5, §7) ---
+    k_rrf: int = 60
+    n_per_list: int = 50
+    n_fused_per_type: int = 30
+    n_rerank_per_type: int = 10
+    n_judge_per_type: int = 5
+    fuzzy_borderline: int = 85
+    min_quote_chars: int = 20
+    max_seq_length: int = 256
+    faiss_index: str = "flat"        # flat | hnsw | ivf (scaling, §16)
+    bm25_backend: str = "rank_bm25"  # rank_bm25 | bm25s | fts5 (scaling, §16)
+    use_live_lookup: bool = False
+    use_llm_second_pass: bool = False
+
+    # --- Paths (all inside the project; data/ is git-ignored) ---
+    raw_dir: Path = ROOT / "data" / "raw" / "hf"
+    processed_dir: Path = ROOT / "data" / "processed"
+    index_dir: Path = ROOT / "data" / "index"
+    db_path: Path = ROOT / "data" / "app.db"
+    meta_feather: Path = ROOT / "data" / "raw" / "hf" / "hupd_metadata_2022-02-22.feather"
+    patents_parquet: Path = ROOT / "data" / "processed" / "patents.parquet"
+    papers_parquet: Path = ROOT / "data" / "processed" / "papers.parquet"
+
+    @property
+    def cpc_prefixes_norm(self) -> tuple[str, ...]:
+        return tuple(norm_cpc(p) for p in self.cpc_prefixes)
+
+
+CFG = Cfg()
