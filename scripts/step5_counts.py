@@ -1,8 +1,25 @@
-import json, re
+import json, os, re
+from pathlib import Path
 import pandas as pd
 from huggingface_hub import hf_hub_download, HfApi
 
-p = hf_hub_download("HUPD/hupd", "hupd_metadata_2022-02-22.feather", repo_type="dataset")
+def hf_token() -> str | None:
+    """HF_TOKEN from env, else from project .env (value never printed)."""
+    if os.environ.get("HF_TOKEN"):
+        return os.environ["HF_TOKEN"]
+    env_file = Path(__file__).resolve().parents[1] / ".env"
+    if env_file.exists():
+        for line in env_file.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line.startswith("HF_TOKEN="):
+                val = line.split("=", 1)[1].strip().strip('"').strip("'")
+                return val or None
+    return None
+
+TOKEN = hf_token()
+print("HF_TOKEN:", "set (authenticated)" if TOKEN else "not set (unauthenticated)", flush=True)
+
+p = hf_hub_download("HUPD/hupd", "hupd_metadata_2022-02-22.feather", repo_type="dataset", token=TOKEN)
 print("downloaded:", p, flush=True)
 df = pd.read_feather(p)
 print(f"rows={len(df)} cols={len(df.columns)}", flush=True)
@@ -19,7 +36,7 @@ CANDIDATES = {
 df["_main"] = df["main_cpc_label"].map(norm)
 
 # File sizes from Hub API
-info = HfApi().dataset_info("HUPD/hupd", files_metadata=True)
+info = HfApi(token=TOKEN).dataset_info("HUPD/hupd", files_metadata=True)
 sizes = {}
 for s in info.siblings or []:
     sz = getattr(s, "size", None) or (getattr(s.lfs, "size", None) if getattr(s, "lfs", None) else None)
