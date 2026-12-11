@@ -15,7 +15,8 @@ __pycache__/
 .pytest_cache/
 
 # Corpus, indexes, and local database (rebuildable from src/data/)
-data/
+# Anchored to repo root so src/data/ (code) is NOT ignored.
+/data/
 *.db
 *.parquet
 *.faiss
