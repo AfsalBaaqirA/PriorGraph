@@ -1,3 +1,10 @@
+# Install CPU-only torch first for a light Windows install:
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu
 huggingface_hub>=2.0
 pandas>=2.2
 pyarrow>=16
+pydantic>=2.8,<3
+rank-bm25==0.2.2
+faiss-cpu>=1.8
+sentence-transformers>=3
+pytest>=8
