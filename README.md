@@ -30,19 +30,13 @@ timeline/retrieval still run; AI summaries and parsing fall back gracefully.
 
 ## Run
 
-First time only — build the patent corpus and search indexes (downloads ~5 GB,
-takes a few minutes):
-
-```powershell
-python -m src.data.hupd
-python -m src.agents.retriever build
-```
-
-Then start the app:
-
 ```powershell
 streamlit run app.py
 ```
+
+On first launch the app checks for the patent corpus and search indexes and builds
+anything missing automatically (one-off ~5 GB download, a few minutes). Later
+launches skip straight to the UI.
 
 Open http://localhost:8501, type an idea, click **Explore**.
 

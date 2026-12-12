@@ -73,6 +73,39 @@ except Exception:
     pass
 
 
+def ensure_data_ready() -> None:
+    """First-run setup: build corpus + indexes only if missing, else skip.
+
+    Checks for data/processed/patents.parquet and the patents index trio.
+    Missing corpus -> src.data.hupd build; missing indexes -> retriever build.
+    """
+    index_files = [CFG.index_dir / f"patents.{ext}"
+                   for ext in ("faiss", "bm25.pkl", "doc_ids.npy")]
+    corpus_ok = CFG.patents_parquet.exists()
+    index_ok = all(p.exists() for p in index_files)
+    if corpus_ok and index_ok:
+        return
+    try:
+        with st.status("First-run setup (one-off ~5 GB download, then cached locally)…",
+                       expanded=True) as status:
+            if not corpus_ok:
+                st.write("Building patent corpus…")
+                from src.data.hupd import build as build_corpus
+                build_corpus()
+            if not index_ok:
+                st.write("Building BM25 + FAISS search indexes…")
+                from src.agents.retriever import build_all
+                build_all()
+            status.update(label="Setup complete", state="complete")
+    except Exception as exc:
+        st.error(f"First-run setup failed ({type(exc).__name__}). "
+                 "Check your connection / HF_TOKEN in .env, then reload this page to retry.")
+        st.stop()
+
+
+ensure_data_ready()
+
+
 def _norm_idea(text: str) -> str:
     return " ".join(text.lower().split())
 
