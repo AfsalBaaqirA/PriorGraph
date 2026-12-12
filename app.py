@@ -24,6 +24,7 @@ from src.db import (connect_db, create_run, get_relevance, get_run,
                     get_summary, purge_expired_runs, set_relevance, set_summary)
 from src.llm import (RELEVANCE_PROMPT_VERSION, SUMMARY_PROMPT_VERSION,
                      LLMUnavailable, generate_relevance, generate_summary)
+from src.agents.parser import parse_idea_or_raw, raw_query
 from src.schemas import Candidate
 
 load_env_file()
@@ -50,6 +51,7 @@ for key, default in [
     ("results", None), ("run_token", None), ("idea_hash", None),
     ("idea_text", ""), ("doc_select", 0), ("_pending_select", None),
     ("summary_times", []), ("summary_failed", set()), ("generating", None),
+    ("parsed", None), ("parse_fallback", False), ("use_expansion", True),
 ]:
     ss.setdefault(key, default)
 
@@ -84,6 +86,9 @@ idea_input = st.text_area(
     placeholder="e.g. A wearable patch that measures sweat conductivity and warns when hydration drops…",
 )
 
+st.checkbox("Use AI query expansion (parser → features + search queries)",
+            key="use_expansion")
+
 if st.button("Explore", type="primary"):
     idea = idea_input.strip()
     if len(idea) < 20:
@@ -94,10 +99,24 @@ if st.button("Explore", type="primary"):
         run_token = uuid.uuid4().hex
         results: list[dict] = []
 
+        # Parser: expanded queries + summary for reranking (raw fallback if LLM unavailable)
+        if ss["use_expansion"]:
+            with st.spinner("Parsing idea into features & queries…"):
+                parsed, parse_fb = parse_idea_or_raw(idea)
+        else:
+            parsed, parse_fb = raw_query(idea), False
+        ss["parsed"] = parsed.model_dump()
+        ss["parse_fallback"] = parse_fb
+        if parse_fb:
+            st.warning("AI parsing unavailable — searched with your raw text instead.")
+        queries = [q.text for q in parsed.queries] or [idea]
+        rerank_text = parsed.summary or idea
+        arxiv_query = " ".join(queries[:3])
+
         try:
             retriever = get_retriever()
-            fused = retriever.fuse("patent", [idea])
-            ranked = retriever.rerank(idea, fused, top=TOP_PER_LANE)
+            fused = retriever.fuse("patent", queries)
+            ranked = retriever.rerank(rerank_text, fused, top=TOP_PER_LANE)
             for i, c in enumerate(ranked, 1):
                 d = c.model_dump()
                 d.update(lane="Patent", lane_rank=i)
@@ -106,13 +125,13 @@ if st.button("Explore", type="primary"):
             st.error(f"Patent search failed ({type(exc).__name__}). See logs.")
 
         try:
-            papers = search_arxiv(idea, max_results=TOP_PER_LANE)
+            papers = search_arxiv(arxiv_query, max_results=TOP_PER_LANE)
             cands = [Candidate(
                 doc_id=p["doc_id"], source=p["source"], source_type="paper",
                 title=p["title"], abstract=p["abstract"], first_claim="",
                 url=p["url"], date=p["date"], labels=p["labels"]) for p in papers]
             if cands:
-                ranked_papers = get_retriever().rerank(idea, cands, top=TOP_PER_LANE)
+                ranked_papers = get_retriever().rerank(rerank_text, cands, top=TOP_PER_LANE)
                 for i, c in enumerate(ranked_papers, 1):
                     d = c.model_dump()
                     d.update(lane="Paper", lane_rank=i)
@@ -149,6 +168,20 @@ def _event_index(event) -> int | None:
 
 results = ss.get("results")
 if results:
+    if ss.get("parsed"):
+        p = ss["parsed"]
+        with st.expander("Parsed idea — features & search queries"):
+            if p.get("title"):
+                st.markdown(f"**{p['title']}**")
+            if p.get("summary"):
+                st.write(p["summary"])
+            if p.get("features"):
+                st.markdown("**Features:** " + " · ".join(f["text"] for f in p["features"]))
+            for q in p.get("queries", []):
+                st.markdown(f"- `{q['style']}` {q['text']}")
+            if ss.get("parse_fallback"):
+                st.caption("Parser unavailable — raw-text search was used.")
+
     # --- timeline -------------------------------------------------------------
     dates, lanes, sizes, hover = [], [], [], []
     scores = [d.get("rerank_score") if d.get("rerank_score") is not None else d.get("rrf_score", 0)
@@ -174,10 +207,10 @@ if results:
         xaxis_title="Filing / publication date", yaxis_title="",
         height=360, margin=dict(l=10, r=10, t=50, b=10))
     try:
-        event = st.plotly_chart(fig, use_container_width=True,
+        event = st.plotly_chart(fig, width="stretch",
                                 on_select="rerun", selection_mode="points")
     except TypeError:
-        event = st.plotly_chart(fig, use_container_width=True)
+        event = st.plotly_chart(fig, width="stretch")
     picked = _event_index(event)
     if picked is not None and 0 <= picked < len(results):
         ss["_pending_select"] = picked
