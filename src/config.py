@@ -40,6 +40,8 @@ class Cfg:
     max_seq_length: int = 256
     embed_model: str = "BAAI/bge-small-en-v1.5"
     embed_query_prefix: str = "Represent this sentence for searching relevant passages: "
+    rerank_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+    use_reranker: bool = True
     faiss_index: str = "flat"        # flat | hnsw | ivf (scaling, §16)
     bm25_backend: str = "rank_bm25"  # rank_bm25 | bm25s | fts5 (scaling, §16)
     use_live_lookup: bool = False

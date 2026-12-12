@@ -23,7 +23,7 @@ import faiss
 import numpy as np
 import pandas as pd
 from rank_bm25 import BM25Okapi
-from sentence_transformers import SentenceTransformer
+from sentence_transformers import CrossEncoder, SentenceTransformer
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
@@ -56,6 +56,20 @@ def rrf(rankings: list[list[str]], k: int = 60, top: int = 30) -> list[tuple[str
         for rank, doc_id in enumerate(ranking, start=1):
             scores[doc_id] = scores.get(doc_id, 0.0) + 1.0 / (k + rank)
     return sorted(scores.items(), key=lambda kv: kv[1], reverse=True)[:top]
+
+
+def sort_by_rerank(candidates: list[Candidate], scores, top: int) -> list[Candidate]:
+    """Order candidates by rerank score (desc), set rerank_score, truncate to top."""
+    scores = [float(s) for s in scores]
+    if len(scores) != len(candidates):
+        raise ValueError(f"score/candidate length mismatch: {len(scores)} vs {len(candidates)}")
+    paired = sorted(zip(candidates, scores), key=lambda cs: cs[1], reverse=True)[:top]
+    return [c.model_copy(update={"rerank_score": s}) for c, s in paired]
+
+
+def _candidate_text(c: Candidate) -> str:
+    """Rebuild the indexed text (title. abstract first_claim) from Candidate fields."""
+    return " ".join(p for p in (f"{c.title}.", c.abstract, c.first_claim) if p.strip())
 
 
 def load_embedder(cfg: Cfg = CFG) -> SentenceTransformer:
@@ -172,6 +186,7 @@ class Retriever:
     def __init__(self, cfg: Cfg = CFG):
         self.cfg = cfg
         self.model = load_embedder(cfg)
+        self._reranker: CrossEncoder | None = None  # loaded lazily on first rerank()
         self.blocks: dict[str, _Block] = {}
         for source_type, (stem, parquet) in SOURCES.items():
             paths = _index_paths(cfg, stem)
@@ -227,12 +242,37 @@ class Retriever:
             ))
         return out
 
+    def _load_reranker(self) -> CrossEncoder:
+        if self._reranker is None:
+            self._reranker = CrossEncoder(self.cfg.rerank_model, device="cpu")
+            if hasattr(self._reranker, "max_seq_length"):
+                self._reranker.max_seq_length = self.cfg.max_seq_length
+            elif hasattr(self._reranker, "max_length"):
+                self._reranker.max_length = self.cfg.max_seq_length
+        return self._reranker
+
+    def rerank(self, summary: str, candidates: list[Candidate],
+               top: int | None = None) -> list[Candidate]:
+        """Cross-encoder rescoring of (summary, document) pairs -> top-N (architecture.md §7.4)."""
+        if not candidates:
+            return []
+        model = self._load_reranker()
+        pairs = [(summary, _candidate_text(c)) for c in candidates]
+        scores = model.predict(pairs, batch_size=32, show_progress_bar=False)
+        return sort_by_rerank(candidates, np.asarray(scores, dtype=float).tolist(),
+                              top or self.cfg.n_rerank_per_type)
+
     def search(self, idea: Idea, live: bool = False) -> dict[str, list[Candidate]]:
-        """{'patent': top30, 'paper': top30} via hybrid RRF (reranker is a later bit)."""
+        """{'patent': top10, 'paper': top10} after hybrid RRF + cross-encoder rerank."""
         if live:
             print("retriever: live lookup not implemented yet; local corpus only")
         queries = [q.text for q in idea.queries]
-        return {st: self.fuse(st, queries) for st in self.blocks}
+        out: dict[str, list[Candidate]] = {}
+        for st in self.blocks:
+            fused = self.fuse(st, queries)
+            out[st] = (self.rerank(idea.summary, fused)
+                       if self.cfg.use_reranker else fused[: self.cfg.n_rerank_per_type])
+        return out
 
 
 def main() -> None:
@@ -241,17 +281,32 @@ def main() -> None:
     sub.add_parser("build", help="build BM25+FAISS indexes for every available corpus")
     p_search = sub.add_parser("search", help="hybrid top-10 smoke test")
     p_search.add_argument("query")
+    p_search.add_argument("--no-rerank", action="store_true",
+                          help="show raw RRF order instead of reranked top-10")
     args = parser.parse_args()
 
     if args.cmd == "build":
         build_all()
     elif args.cmd == "search":
+        import time
         retriever = Retriever()
+        use_rerank = retriever.cfg.use_reranker and not args.no_rerank
         for source_type in retriever.blocks:
-            print(f"\n== {source_type} top 10 for: {args.query!r} ==")
-            for c in retriever.fuse(source_type, [args.query], top=10):
-                print(f"{c.rrf_score:.4f}  {c.doc_id}  [{c.date}] {c.labels}  {c.title[:80]!r}")
-                print(f"        {c.url}")
+            fused = retriever.fuse(source_type, [args.query])  # top-30 RRF
+            if use_rerank:
+                t0 = time.perf_counter()
+                ranked = retriever.rerank(args.query, fused)
+                print(f"\n== {source_type} reranked top 10 for: {args.query!r} "
+                      f"(rerank took {time.perf_counter() - t0:.2f}s) ==")
+                for c in ranked:
+                    print(f"rerank={c.rerank_score:.4f} rrf={c.rrf_score:.4f}  "
+                          f"{c.doc_id}  [{c.date}] {c.labels}  {c.title[:80]!r}")
+                    print(f"        {c.url}")
+            else:
+                print(f"\n== {source_type} (no rerank) top 10 for: {args.query!r} ==")
+                for c in fused[:10]:
+                    print(f"{c.rrf_score:.4f}  {c.doc_id}  [{c.date}] {c.labels}  {c.title[:80]!r}")
+                    print(f"        {c.url}")
 
 
 if __name__ == "__main__":
