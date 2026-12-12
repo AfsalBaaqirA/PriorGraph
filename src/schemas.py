@@ -73,6 +73,7 @@ class QuoteCheck(BaseModel):
     quote: str | None
     status: Literal["ok", "no_quote_needed", "failed", "rescued_by_llm"]
     fuzzy_score: float | None = None
+    wrong_field: bool = False
 
 
 class CriticResult(BaseModel):

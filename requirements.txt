@@ -12,4 +12,5 @@ sentence-transformers>=3
 openai>=1.40
 streamlit>=1.40
 plotly>=5
+rapidfuzz>=3.9
 pytest>=8
