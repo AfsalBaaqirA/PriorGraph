@@ -30,15 +30,21 @@ timeline/retrieval still run; AI summaries and parsing fall back gracefully.
 
 ## Run
 
+Two terminals (first launch auto-builds the corpus/indexes if missing, one-off ~5 GB):
+
 ```powershell
-streamlit run app.py
+# Terminal 1 — backend (project root, venv active)
+uvicorn src.api:app --port 8000
+
+# Terminal 2 — frontend
+cd frontend
+npm install   # first time only
+npm run dev
 ```
 
-On first launch the app checks for the patent corpus and search indexes and builds
-anything missing automatically (one-off ~5 GB download, a few minutes). Later
-launches skip straight to the UI.
+Open http://localhost:5173, type an idea, click **Explore**.
 
-Open http://localhost:8501, type an idea, click **Explore**.
+The older Streamlit UI still works too: `streamlit run app.py` (http://localhost:8501).
 
 ## Tests
 
