@@ -24,6 +24,7 @@ from src.db import (connect_db, create_run, get_relevance, get_run,
                     get_summary, purge_expired_runs, set_relevance, set_summary)
 from src.llm import (RELEVANCE_PROMPT_VERSION, SUMMARY_PROMPT_VERSION,
                      LLMUnavailable, generate_relevance, generate_summary)
+from src.orchestrator import run_detailed
 from src.agents.parser import parse_idea_or_raw, raw_query
 from src.schemas import Candidate
 
@@ -52,6 +53,7 @@ for key, default in [
     ("idea_text", ""), ("doc_select", 0), ("_pending_select", None),
     ("summary_times", []), ("summary_failed", set()), ("generating", None),
     ("parsed", None), ("parse_fallback", False), ("use_expansion", True),
+    ("report_outcome", None),
 ]:
     ss.setdefault(key, default)
 
@@ -62,7 +64,8 @@ try:
     token_from_url = st.query_params.get("run")
     if token_from_url and ss["results"] is None:
         run_row = get_run(conn, token_from_url)
-        if run_row:
+        if run_row and isinstance(run_row["results"], list) and run_row["results"] \
+                and isinstance(run_row["results"][0], dict) and "doc_id" in run_row["results"][0]:
             ss["results"], ss["run_token"] = run_row["results"], token_from_url
             ss["idea_hash"] = run_row["idea_hash"]
     conn.close()
@@ -144,6 +147,7 @@ if st.button("Explore", type="primary"):
         ss["results"], ss["run_token"], ss["idea_hash"] = results, run_token, idea_hash
         ss["doc_select"], ss["_pending_select"] = 0, None
         ss["summary_failed"] = set()
+        ss["report_outcome"] = None  # new idea invalidates any previous report
         try:
             conn = connect_db()
             create_run(conn, run_token, idea_hash, results)
@@ -317,3 +321,53 @@ if results:
                "medical-imaging slice) and live arXiv metadata.")
 else:
     st.info("Enter an idea above and click **Explore** to see related patents and papers on a timeline.")
+
+# --- full prior-art report (orchestrator: judge + critic + writer) -------------
+st.divider()
+st.subheader("Full prior-art report")
+st.caption("Runs the full pipeline on the idea above: feature-by-feature judging of the "
+           "top patents/papers, verbatim quote verification, then the 3-section report. "
+           "Repeat runs on the same idea are served from the LLM cache.")
+if st.button("Generate full report", type="secondary", key="gen_report"):
+    idea_now = idea_input.strip()
+    if len(idea_now) < 20:
+        st.error("Enter an idea (≥ 20 characters) above, then generate the report.")
+    else:
+        with st.spinner("Judging top results feature-by-feature and verifying quotes…"):
+            outcome = run_detailed(idea_now, expansion=bool(ss["use_expansion"]),
+                                   retriever=get_retriever())
+        ss["report_outcome"] = {
+            "report": outcome.report.model_dump(),
+            "run_token": outcome.run_token,
+            "metrics": outcome.metrics,
+            "parse_fallback": outcome.parse_fallback,
+        }
+        ss["idea_text"] = idea_now
+
+_outcome = ss.get("report_outcome")
+if _outcome:
+    _report = _outcome["report"]
+    if _outcome["parse_fallback"]:
+        st.warning("Parser unavailable during this run — raw-text search was used.")
+    st.markdown("#### 1. Possibly already patented or published")
+    _rows = _report["possibly_patented_or_published"]
+    if _rows:
+        import pandas as pd
+        _df = pd.DataFrame([
+            {"feature": r["feature"], "label": r["label"], "document": r["title"],
+             "doc_id": r["doc_id"], "source_type": r["source_type"],
+             "quote": r["quote"], "link": r["url"]} for r in _rows])
+        st.dataframe(_df, width="stretch", hide_index=True,
+                     column_config={"link": st.column_config.LinkColumn("Link")})
+    else:
+        st.write("No verified overlaps in the judged results.")
+    st.markdown("#### 2. Related work that could speed you up")
+    st.markdown(_report["related_work_markdown"] or "—")
+    st.markdown("#### 3. Open space")
+    st.markdown(_report["open_space_markdown"] or "—")
+    if _report.get("open_space"):
+        st.caption("Features with no verified coverage: " + ", ".join(_report["open_space"]))
+    st.caption(_report["disclaimer"])
+    with st.expander("Run metrics (quote verification, judging)"):
+        st.json(_outcome["metrics"])
+        st.caption(f"run_token={_outcome['run_token']}")
