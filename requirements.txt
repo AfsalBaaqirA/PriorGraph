@@ -7,4 +7,9 @@ pydantic>=2.8,<3
 rank-bm25==0.2.2
 faiss-cpu>=1.8
 sentence-transformers>=3
+# LLM/UI stack: OpenAI SDK is used as a generic OpenAI-compatible client
+# (OpenRouter free models by default via base_url; stronger models later).
+openai>=1.40
+streamlit>=1.40
+plotly>=5
 pytest>=8
