@@ -1,0 +1,286 @@
+"""PriorGraph Streamlit UI (architecture.md §8.7 + timeline/summary design).
+
+Explore: idea -> hybrid retrieval (top-15 patents, top-15 live arXiv papers)
+-> Plotly timeline (date x-axis, patent/paper lanes, bubble size = relevance).
+Click a bubble (or pick from the dropdown, kept in sync) -> detail panel with
+direct source link, a globally-cached AI summary of the document, and a
+quote-verified personal relevance note. Summaries generate only on click and
+are cached in SQLite (WAL) keyed by document — never per user — so repeat
+clicks cost zero LLM calls. User ideas are hashed, never stored/logged raw.
+"""
+import hashlib
+import json
+import time
+import uuid
+
+import plotly.graph_objects as go
+import streamlit as st
+
+from src.agents.critic import verified_quotes
+from src.agents.retriever import Retriever
+from src.config import CFG, load_env_file
+from src.data.arxiv import search_arxiv
+from src.db import (connect_db, create_run, get_relevance, get_run,
+                    get_summary, purge_expired_runs, set_relevance, set_summary)
+from src.llm import (RELEVANCE_PROMPT_VERSION, SUMMARY_PROMPT_VERSION,
+                     LLMUnavailable, generate_relevance, generate_summary)
+from src.schemas import Candidate
+
+load_env_file()
+TOP_PER_LANE = 15
+SUMMARY_LIMIT_PER_HOUR = 20
+
+st.set_page_config(page_title="PriorGraph — Prior-Art Explorer", layout="wide")
+st.title("PriorGraph — Prior-Art Explorer")
+st.warning(
+    "Exploration tool, not legal advice. Don't paste a real unpublished invention: "
+    "free LLM tiers may log or train on inputs. Your idea text is hashed and never "
+    "stored or logged in plain form.",
+    icon="⚠️",
+)
+
+
+@st.cache_resource(show_spinner="Loading retriever (embeddings + indexes)…")
+def get_retriever() -> Retriever:
+    return Retriever()
+
+
+ss = st.session_state
+for key, default in [
+    ("results", None), ("run_token", None), ("idea_hash", None),
+    ("idea_text", ""), ("doc_select", 0), ("_pending_select", None),
+    ("summary_times", []), ("summary_failed", set()), ("generating", None),
+]:
+    ss.setdefault(key, default)
+
+# --- restore a shared run (?run=<token>) --------------------------------------
+try:
+    conn = connect_db()
+    purge_expired_runs(conn)
+    token_from_url = st.query_params.get("run")
+    if token_from_url and ss["results"] is None:
+        run_row = get_run(conn, token_from_url)
+        if run_row:
+            ss["results"], ss["run_token"] = run_row["results"], token_from_url
+            ss["idea_hash"] = run_row["idea_hash"]
+    conn.close()
+except Exception:
+    pass
+
+
+def _norm_idea(text: str) -> str:
+    return " ".join(text.lower().split())
+
+
+def _rate_ok() -> bool:
+    now = time.time()
+    ss["summary_times"] = [t for t in ss["summary_times"] if now - t < 3600]
+    return len(ss["summary_times"]) < SUMMARY_LIMIT_PER_HOUR
+
+
+idea_input = st.text_area(
+    "Describe your invention idea in plain language",
+    value=ss["idea_text"], height=110,
+    placeholder="e.g. A wearable patch that measures sweat conductivity and warns when hydration drops…",
+)
+
+if st.button("Explore", type="primary"):
+    idea = idea_input.strip()
+    if len(idea) < 20:
+        st.error("Please enter a slightly longer description (≥ 20 characters).")
+    else:
+        ss["idea_text"] = idea
+        idea_hash = hashlib.sha256(_norm_idea(idea).encode()).hexdigest()
+        run_token = uuid.uuid4().hex
+        results: list[dict] = []
+
+        try:
+            retriever = get_retriever()
+            fused = retriever.fuse("patent", [idea])
+            ranked = retriever.rerank(idea, fused, top=TOP_PER_LANE)
+            for i, c in enumerate(ranked, 1):
+                d = c.model_dump()
+                d.update(lane="Patent", lane_rank=i)
+                results.append(d)
+        except Exception as exc:
+            st.error(f"Patent search failed ({type(exc).__name__}). See logs.")
+
+        try:
+            papers = search_arxiv(idea, max_results=TOP_PER_LANE)
+            cands = [Candidate(
+                doc_id=p["doc_id"], source=p["source"], source_type="paper",
+                title=p["title"], abstract=p["abstract"], first_claim="",
+                url=p["url"], date=p["date"], labels=p["labels"]) for p in papers]
+            if cands:
+                ranked_papers = get_retriever().rerank(idea, cands, top=TOP_PER_LANE)
+                for i, c in enumerate(ranked_papers, 1):
+                    d = c.model_dump()
+                    d.update(lane="Paper", lane_rank=i)
+                    results.append(d)
+        except Exception:
+            st.warning("Live arXiv paper search unavailable right now; showing patents only.")
+
+        for i, d in enumerate(results):
+            d["timeline_index"] = i
+        ss["results"], ss["run_token"], ss["idea_hash"] = results, run_token, idea_hash
+        ss["doc_select"], ss["_pending_select"] = 0, None
+        ss["summary_failed"] = set()
+        try:
+            conn = connect_db()
+            create_run(conn, run_token, idea_hash, results)
+            conn.close()
+        except Exception:
+            pass
+        st.caption(f"Share this run: ?run={run_token} (no login needed; stored 30 days, idea hashed)")
+
+
+def _event_index(event) -> int | None:
+    try:
+        points = event["selection"]["points"]
+        if points:
+            p = points[0]
+            if p.get("customdata") is not None:
+                return int(p["customdata"])
+            return int(p["point_index"])
+    except Exception:
+        return None
+    return None
+
+
+results = ss.get("results")
+if results:
+    # --- timeline -------------------------------------------------------------
+    dates, lanes, sizes, hover = [], [], [], []
+    scores = [d.get("rerank_score") if d.get("rerank_score") is not None else d.get("rrf_score", 0)
+              for d in results]
+    lo, hi = (min(scores), max(scores)) if scores else (0.0, 1.0)
+    for d in results:
+        dates.append(d.get("date") or "2017-01-01")
+        lanes.append(d["lane"])
+        s = d.get("rerank_score") if d.get("rerank_score") is not None else d.get("rrf_score", 0)
+        sizes.append(10 + (40 * (s - lo) / (hi - lo) if hi > lo else 20))
+        hover.append(f"{d['lane']} #{d['lane_rank']}: {d['title'][:80]}<br>{d['doc_id']}")
+
+    fig = go.Figure(go.Scatter(
+        x=dates, y=lanes, mode="markers",
+        marker=dict(size=sizes, sizemode="area", sizeref=800,
+                    color=scores, colorscale="Viridis", showscale=True,
+                    colorbar=dict(title="rerank score")),
+        customdata=[d["timeline_index"] for d in results],
+        hovertemplate="%{hovertext}<extra></extra>", hovertext=hover,
+    ))
+    fig.update_layout(
+        title="Related patents & papers over time (bubble size/colour = relevance)",
+        xaxis_title="Filing / publication date", yaxis_title="",
+        height=360, margin=dict(l=10, r=10, t=50, b=10))
+    try:
+        event = st.plotly_chart(fig, use_container_width=True,
+                                on_select="rerun", selection_mode="points")
+    except TypeError:
+        event = st.plotly_chart(fig, use_container_width=True)
+    picked = _event_index(event)
+    if picked is not None and 0 <= picked < len(results):
+        ss["_pending_select"] = picked
+
+    if ss.get("_pending_select") is not None:
+        ss["doc_select"] = ss.pop("_pending_select")
+
+    labels = [f"{d['lane']} #{d['lane_rank']} — {d['title'][:70]}" for d in results]
+    sel = st.selectbox("Document (or click a bubble above)", range(len(results)),
+                       index=min(ss["doc_select"], len(results) - 1),
+                       format_func=lambda i: labels[i], key="doc_select")
+    doc = results[sel]
+
+    # --- detail panel -----------------------------------------------------------
+    st.subheader(doc["title"] or doc["doc_id"])
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Lane rank", f"{doc['lane']} #{doc['lane_rank']}")
+    m2.metric("Date", doc.get("date") or "—")
+    m3.metric("Rerank score", f"{doc['rerank_score']:.3f}" if doc.get("rerank_score") is not None else "—")
+    m4.metric("Source", doc.get("source", "—"))
+    if doc.get("url"):
+        link_label = "Open on arXiv ↗" if doc["source"] == "arxiv" else "Open original ↗"
+        st.link_button(link_label, doc["url"])
+    if doc.get("labels"):
+        st.caption(f"Labels: {doc['labels']}")
+    with st.expander("Abstract", expanded=False):
+        st.write(doc.get("abstract") or "—")
+    if doc.get("first_claim"):
+        with st.expander("First claim", expanded=False):
+            st.write(doc["first_claim"])
+
+    # --- AI summary of the paper (global cache; generated only on click) -------
+    st.markdown("### AI summary")
+    conn = connect_db()
+    cached = get_summary(conn, doc["doc_id"], SUMMARY_PROMPT_VERSION)
+    if cached:
+        st.markdown(cached["summary"])
+        st.caption(f"cached · model={cached['model']} · prompt={SUMMARY_PROMPT_VERSION}")
+    elif doc["doc_id"] in ss["summary_failed"]:
+        st.info("AI summary unavailable for this document (no LLM provider configured/reachable).")
+        if st.button("Retry summary"):
+            ss["summary_failed"].discard(doc["doc_id"])
+            st.rerun()
+    elif not _rate_ok():
+        st.warning(f"Per-session summary limit reached ({SUMMARY_LIMIT_PER_HOUR}/hour). "
+                   "The abstract above is still available.")
+    elif ss.get("generating") == doc["doc_id"]:
+        st.info("Summary already generating in this session…")
+    else:
+        ss["generating"] = doc["doc_id"]
+        try:
+            with st.spinner("Generating summary (once only — then cached for everyone)…"):
+                summary_text, model_used = generate_summary(doc)
+            set_summary(conn, doc["doc_id"], model_used, SUMMARY_PROMPT_VERSION, summary_text)
+            ss["summary_times"].append(time.time())
+            st.markdown(summary_text)
+            st.caption(f"generated by {model_used} · cached globally by document")
+        except LLMUnavailable:
+            ss["summary_failed"].add(doc["doc_id"])
+            st.info("AI summary unavailable: no LLM provider configured (see .env FAST_CHAIN) "
+                    "or all providers rate-limited. Abstract shown above.")
+        except Exception:
+            ss["summary_failed"].add(doc["doc_id"])
+            st.info("AI summary unavailable right now. Abstract shown above.")
+        finally:
+            ss["generating"] = None
+
+    # --- personal relevance (per-idea cache, quote-verified) --------------------
+    st.markdown("### Why this matters to your idea")
+    idea_hash = ss.get("idea_hash")
+    rel = get_relevance(conn, idea_hash, doc["doc_id"], RELEVANCE_PROMPT_VERSION) if idea_hash else None
+    if rel:
+        st.markdown(rel["markdown"])
+        for q in rel["quotes"]:
+            st.markdown(f"> “{q}”")
+        st.caption(f"cached · model={rel['model']} · quotes verified verbatim")
+    elif not ss.get("idea_text"):
+        st.info("Relevance notes are generated for the idea entered in this session. "
+                "Re-enter your idea to generate them for shared runs.")
+    elif doc["doc_id"] in ss["summary_failed"]:
+        st.info("Relevance note unavailable (LLM/provider issue — see summary section).")
+    else:
+        try:
+            with st.spinner("Generating relevance note from verified quotes…"):
+                markdown_rel, raw_quotes, model_used = generate_relevance(ss["idea_text"], doc)
+            quotes_ok = verified_quotes(
+                raw_quotes, [doc.get("title", ""), doc.get("abstract", ""), doc.get("first_claim", "")])
+            if markdown_rel and quotes_ok:
+                set_relevance(conn, idea_hash, doc["doc_id"], model_used,
+                              RELEVANCE_PROMPT_VERSION, markdown_rel, quotes_ok)
+                ss["summary_times"].append(time.time())
+                st.markdown(markdown_rel)
+                for q in quotes_ok:
+                    st.markdown(f"> “{q}”")
+            else:
+                st.info("No quote-verifiable relevance note could be generated for this document.")
+        except LLMUnavailable:
+            ss["summary_failed"].add(doc["doc_id"])
+            st.info("Relevance unavailable: no LLM provider configured/reachable.")
+        except Exception:
+            st.info("Relevance unavailable right now.")
+    conn.close()
+    st.caption("Exploration only, not legal advice. Sources: HUPD patent applications (2017, "
+               "medical-imaging slice) and live arXiv metadata.")
+else:
+    st.info("Enter an idea above and click **Explore** to see related patents and papers on a timeline.")

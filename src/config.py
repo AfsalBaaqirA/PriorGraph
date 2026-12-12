@@ -1,4 +1,5 @@
 """Project configuration: locked Step-5 slice + pipeline knobs (architecture.md §5)."""
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -62,3 +63,18 @@ class Cfg:
 
 
 CFG = Cfg()
+
+
+def load_env_file() -> None:
+    """Load project .env into os.environ (existing env vars win). Values never printed."""
+    env_file = ROOT / ".env"
+    if not env_file.exists():
+        return
+    for line in env_file.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key, val = key.strip(), val.strip().strip('"').strip("'")
+        if key and val:
+            os.environ.setdefault(key, val)
