@@ -61,8 +61,8 @@ def available_chain(tier: str) -> list[tuple[str, str, str, str]]:
     return chain
 
 
-def _cache_key(model: str, system: str, user: str) -> str:
-    return hashlib.sha256(f"{model}\n{system}\n{user}".encode()).hexdigest()
+def _cache_key(model: str, system: str, user: str, max_tokens: int) -> str:
+    return hashlib.sha256(f"{model}\n{system}\n{user}\n{max_tokens}".encode()).hexdigest()
 
 
 def extract_json(text: str) -> dict:
@@ -84,9 +84,10 @@ def llm_text(system: str, user: str, tier: str = "fast",
     conn = connect_db()
     try:
         for provider, model, base_url, api_key in chain:
-            if time.monotonic() < _cooldown_until.get(provider, 0):
+            cooldown_key = f"{provider}:{model}"  # per-model: one model's 429 must not block sibling models
+            if time.monotonic() < _cooldown_until.get(cooldown_key, 0):
                 continue
-            key = _cache_key(model, system, user)
+            key = _cache_key(model, system, user, max_tokens)
             hit = get_llm_cache(conn, key)
             if hit is not None:
                 log_llm_call(conn, key, provider, model, tier, "hit")
@@ -105,7 +106,7 @@ def llm_text(system: str, user: str, tier: str = "fast",
                 except Exception as exc:  # 429 / timeout / network: fall through chain
                     msg = f"{provider}/{model}: {type(exc).__name__}"
                     if "429" in str(exc) or "rate" in str(exc).lower():
-                        _cooldown_until[provider] = time.monotonic() + 60
+                        _cooldown_until[cooldown_key] = time.monotonic() + 60
                         msg += " (rate-limited, cooling down)"
                     errors.append(msg)
                     log_llm_call(conn, key, provider, model, tier, "error", msg)
@@ -117,6 +118,7 @@ def llm_text(system: str, user: str, tier: str = "fast",
                 messages = messages + [
                     {"role": "assistant", "content": content},
                     {"role": "user", "content": "Your reply was empty. Return ONLY the requested output."}]
+                errors.append(f"{provider}/{model}: empty response")
                 log_llm_call(conn, key, provider, model, tier, "invalid_json", "empty")
     finally:
         conn.close()
