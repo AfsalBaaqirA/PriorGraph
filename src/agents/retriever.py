@@ -67,6 +67,19 @@ def sort_by_rerank(candidates: list[Candidate], scores, top: int) -> list[Candid
     return [c.model_copy(update={"rerank_score": s}) for c, s in paired]
 
 
+def filter_by_rerank_score(candidates: list[Candidate],
+                           min_score: float) -> list[Candidate]:
+    """Relevance gate: drop candidates whose rerank score is below min_score.
+
+    Candidates with no rerank score (reranker disabled / ablation) pass through.
+    Product paths (search/API/timeline) apply this so off-corpus ideas return
+    fewer-or-zero results instead of forced unrelated top-15s. Evaluation uses
+    fuse()/rerank() rankings directly, ungated.
+    """
+    return [c for c in candidates
+            if c.rerank_score is None or c.rerank_score >= min_score]
+
+
 def _candidate_text(c: Candidate) -> str:
     """Rebuild the indexed text (title. abstract first_claim) from Candidate fields."""
     return " ".join(p for p in (f"{c.title}.", c.abstract, c.first_claim) if p.strip())
@@ -270,8 +283,11 @@ class Retriever:
         out: dict[str, list[Candidate]] = {}
         for st in self.blocks:
             fused = self.fuse(st, queries)
-            out[st] = (self.rerank(idea.summary, fused)
-                       if self.cfg.use_reranker else fused[: self.cfg.n_rerank_per_type])
+            if self.cfg.use_reranker:
+                out[st] = filter_by_rerank_score(
+                    self.rerank(idea.summary, fused), self.cfg.rerank_min_score)
+            else:
+                out[st] = fused[: self.cfg.n_rerank_per_type]
         return out
 
 

@@ -28,6 +28,7 @@ from src.db import (connect_db, create_run, get_relevance, get_run, get_summary,
                     purge_expired_runs, set_relevance, set_summary)
 from src.llm import (RELEVANCE_PROMPT_VERSION, SUMMARY_PROMPT_VERSION,
                      LLMUnavailable, generate_relevance, generate_summary)
+from src.agents.retriever import filter_by_rerank_score
 from src.schemas import Candidate
 
 load_env_file()
@@ -159,7 +160,9 @@ def explore(req: ExploreRequest):
     retriever = get_retriever()
     results: list[dict] = []
     fused = retriever.fuse("patent", queries)
-    for i, c in enumerate(retriever.rerank(rerank_text, fused, top=TOP_PER_LANE), 1):
+    ranked_patents = filter_by_rerank_score(
+        retriever.rerank(rerank_text, fused, top=TOP_PER_LANE), CFG.rerank_min_score)
+    for i, c in enumerate(ranked_patents, 1):
         d = c.model_dump(); d.update(lane="Patent", lane_rank=i); results.append(d)
 
     papers_error = None
@@ -169,7 +172,9 @@ def explore(req: ExploreRequest):
                            title=p["title"], abstract=p["abstract"], url=p["url"],
                            date=p["date"], labels=p["labels"]) for p in papers]
         if cands:
-            for i, c in enumerate(retriever.rerank(rerank_text, cands, top=TOP_PER_LANE), 1):
+            ranked_papers = filter_by_rerank_score(
+                retriever.rerank(rerank_text, cands, top=TOP_PER_LANE), CFG.rerank_min_score)
+            for i, c in enumerate(ranked_papers, 1):
                 d = c.model_dump(); d.update(lane="Paper", lane_rank=i); results.append(d)
     except Exception as exc:
         papers_error = f"arXiv search unavailable ({type(exc).__name__})"
@@ -184,7 +189,8 @@ def explore(req: ExploreRequest):
     finally:
         conn.close()
     return {"run_token": run_token, "parsed": parsed.model_dump(),
-            "parse_fallback": parse_fb, "results": results, "papers_error": papers_error}
+            "parse_fallback": parse_fb, "results": results, "papers_error": papers_error,
+            "rerank_min_score": CFG.rerank_min_score}
 
 
 @app.get("/api/runs/{run_token}")

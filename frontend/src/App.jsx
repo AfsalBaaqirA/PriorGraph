@@ -99,6 +99,7 @@ export default function App() {
   const [report, setReport] = useState(null);
   const [reportBusy, setReportBusy] = useState(false);
   const [backendReady, setBackendReady] = useState(null);
+  const [hasSearched, setHasSearched] = useState(false);
   const abortRef = useRef(null);
 
   const doc = results[selected] || null;
@@ -131,6 +132,7 @@ export default function App() {
         if (!data) return;
         setResults(data.results);
         setRunToken(token);
+        setHasSearched(true);
       })
       .catch(() => {});
   }, []);
@@ -162,6 +164,7 @@ export default function App() {
     try {
       const data = await apiPost("/api/explore", { idea: idea.trim(), use_expansion: useExpansion });
       setResults(data.results);
+      setHasSearched(true);
       setParsed(data.parsed);
       setParseFallback(data.parse_fallback);
       setRunToken(data.run_token);
@@ -241,10 +244,25 @@ export default function App() {
         </details>
       )}
 
+      {hasSearched && results.length === 0 && (
+        <section className="card">
+          <h2>Timeline</h2>
+          <p>No sufficiently relevant patents or papers found for this idea in this corpus
+          (results below the relevance threshold are hidden rather than padded to 15).
+          It may be outside the current slice (2017 medical-imaging patents + live arXiv) —
+          try related medical terms, or check a different area.</p>
+        </section>
+      )}
+
       {results.length > 0 && (
         <>
           <section className="card">
-            <h2>Timeline — top {TOP_PER_LANE} patents &amp; papers</h2>
+            <h2>Timeline — relevant patents &amp; papers</h2>
+            <p className="muted small">
+              {results.filter((r) => r.lane === "Patent").length} patents ·{" "}
+              {results.filter((r) => r.lane === "Paper").length} papers passing the relevance threshold
+              (up to {TOP_PER_LANE} per lane; below-threshold hits are hidden)
+            </p>
             <TimelineChart results={results} selected={selected} onSelect={setSelected} />
             <div className="legend">
               <span><i className="dot patent" /> Patent</span>

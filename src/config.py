@@ -43,6 +43,10 @@ class Cfg:
     embed_query_prefix: str = "Represent this sentence for searching relevant passages: "
     rerank_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
     use_reranker: bool = True
+    # Relevance gate on cross-encoder scores (calibrated on in- vs out-of-slice
+    # probe queries: relevant docs mostly > -1, off-slice tops at -2.3..-8.4).
+    # Below this, results are hidden instead of forcing a top-15. Tune with eval.
+    rerank_min_score: float = -1.0
     faiss_index: str = "flat"        # flat | hnsw | ivf (scaling, §16)
     bm25_backend: str = "rank_bm25"  # rank_bm25 | bm25s | fts5 (scaling, §16)
     use_live_lookup: bool = False
