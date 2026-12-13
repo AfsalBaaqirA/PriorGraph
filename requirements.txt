@@ -12,7 +12,5 @@ sentence-transformers>=3
 openai>=1.40
 fastapi>=0.115
 uvicorn>=0.30
-streamlit>=1.40
-plotly>=5
 rapidfuzz>=3.9
 pytest>=8

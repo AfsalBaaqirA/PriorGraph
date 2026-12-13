@@ -44,8 +44,6 @@ npm run dev
 
 Open http://localhost:5173, type an idea, click **Explore**.
 
-The older Streamlit UI still works too: `streamlit run app.py` (http://localhost:8501).
-
 ## Tests
 
 ```powershell
