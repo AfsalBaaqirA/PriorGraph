@@ -168,17 +168,23 @@ def explore(req: ExploreRequest):
 
     papers_error = None
     try:
-        papers = search_arxiv(" ".join(queries[:3]), max_results=TOP_PER_LANE)
-        cands = [Candidate(doc_id=p["doc_id"], source=p["source"], source_type="paper",
-                           title=p["title"], abstract=p["abstract"], url=p["url"],
-                           date=p["date"], labels=p["labels"]) for p in papers]
-        if cands:
+        if "paper" in retriever.blocks:
+            # Local papers corpus (preferred): same hybrid+Rerank+gate path as patents.
+            fused_papers = retriever.fuse("paper", queries)
             ranked_papers = filter_by_rerank_score(
-                retriever.rerank(rerank_text, cands, top=TOP_PER_LANE), CFG.rerank_min_score)
-            for i, c in enumerate(ranked_papers, 1):
-                d = c.model_dump(); d.update(lane="Paper", lane_rank=i); results.append(d)
+                retriever.rerank(rerank_text, fused_papers, top=TOP_PER_LANE), CFG.rerank_min_score)
+        else:
+            # Fallback until the papers corpus is built: live arXiv search.
+            papers = search_arxiv(" ".join(queries[:3]), max_results=TOP_PER_LANE)
+            cands = [Candidate(doc_id=p["doc_id"], source=p["source"], source_type="paper",
+                               title=p["title"], abstract=p["abstract"], url=p["url"],
+                               date=p["date"], labels=p["labels"]) for p in papers]
+            ranked_papers = filter_by_rerank_score(
+                retriever.rerank(rerank_text, cands, top=TOP_PER_LANE), CFG.rerank_min_score) if cands else []
+        for i, c in enumerate(ranked_papers, 1):
+            d = c.model_dump(); d.update(lane="Paper", lane_rank=i); results.append(d)
     except Exception as exc:
-        papers_error = f"arXiv search unavailable ({type(exc).__name__})"
+        papers_error = f"papers search unavailable ({type(exc).__name__})"
 
     for i, d in enumerate(results):
         d["timeline_index"] = i

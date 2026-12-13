@@ -137,11 +137,24 @@ def build_index(parquet: Path, source_type: str, cfg: Cfg = CFG,
     return entry
 
 
-def build_all(cfg: Cfg = CFG) -> Path:
-    """Build every available source-type index; skip missing ones (e.g. papers, for now)."""
+def build_all(cfg: Cfg = CFG, only: str | None = None) -> Path:
+    """Build available source-type indexes (or just `only`); skip missing parquets.
+
+    With ``only``, existing manifest entries for other source types are preserved
+    (e.g. building papers does not re-encode patents).
+    """
     embedder = load_embedder(cfg)
     entries, skipped = {}, []
-    for source_type, (_stem, parquet) in SOURCES.items():
+    sources = {only: SOURCES[only]} if only else SOURCES
+    manifest_path = cfg.index_dir / "manifest.json"
+    if only and manifest_path.exists():
+        try:
+            existing = json.loads(manifest_path.read_text(encoding="utf-8"))
+            entries = dict(existing.get("indexes", {}))
+            skipped = [s for s in existing.get("skipped", []) if s.get("source_type") != only]
+        except Exception:
+            entries, skipped = {}, []
+    for source_type, (_stem, parquet) in sources.items():
         if parquet.exists():
             entries[source_type] = build_index(parquet, source_type, cfg, embedder)
         else:
@@ -294,7 +307,9 @@ class Retriever:
 def main() -> None:
     parser = argparse.ArgumentParser(prog="src.agents.retriever")
     sub = parser.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("build", help="build BM25+FAISS indexes for every available corpus")
+    p_build = sub.add_parser("build", help="build BM25+FAISS indexes for every available corpus")
+    p_build.add_argument("source", nargs="?", choices=["patent", "paper"],
+                         help="build only this source type (default: all available)")
     p_search = sub.add_parser("search", help="hybrid top-10 smoke test")
     p_search.add_argument("query")
     p_search.add_argument("--no-rerank", action="store_true",
@@ -302,7 +317,7 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.cmd == "build":
-        build_all()
+        build_all(only=args.source)
     elif args.cmd == "search":
         import time
         retriever = Retriever()

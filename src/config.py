@@ -27,8 +27,13 @@ class Cfg:
     sample_seed: int = 42
     force_include_ids: tuple[str, ...] = ()
     corpus_version: str = "v1-medical-2017"
-    paper_categories: tuple[str, ...] = ()
-    paper_keywords: tuple[str, ...] = ()
+    paper_categories: tuple[str, ...] = ("eess.IV", "cs.CV", "physics.med-ph")
+    paper_keywords: tuple[str, ...] = (
+        "medical imaging", "MRI tumor segmentation", "computed tomography imaging",
+        "ultrasound imaging", "X-ray medical imaging", "radiology image analysis",
+        "medical image reconstruction", "PET imaging oncology", "fundus imaging",
+        "mammography image analysis",
+    )
 
     # --- Retrieval / pipeline knobs (architecture.md §5, §7) ---
     k_rrf: int = 60
