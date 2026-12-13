@@ -17,6 +17,15 @@ async function apiPost(path, body, signal) {
   return data;
 }
 
+function FetchingText({ text }) {
+  const [dots, setDots] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => setDots((d) => (d + 1) % 4), 350);
+    return () => clearInterval(id);
+  }, []);
+  return <p className="muted">{"Fetching " + text}<span aria-hidden="true">{".".repeat(dots)}</span></p>;
+}
+
 function parseDate(s) {
   const d = new Date(`${s || ""}T00:00:00Z`);
   return Number.isNaN(d.getTime()) ? null : d;
@@ -303,23 +312,17 @@ export default function App() {
               <div className="grid2">
                 <div className="panel">
                   <h3>AI summary</h3>
-                  {summary?.status === "loading" && <p className="muted">Generating / loading cached summary…</p>}
-                  {summary?.status === "ok" && (
-                    <>
-                      <ReactMarkdown>{summary.summary}</ReactMarkdown>
-                      <p className="muted small">{summary.cached ? "cached" : "generated"}</p>
-                    </>
-                  )}
+                  {summary?.status === "loading" && <FetchingText text="summary" />}
+                  {summary?.status === "ok" && <ReactMarkdown>{summary.summary}</ReactMarkdown>}
                   {summary?.status === "error" && <p className="muted">Summary unavailable right now ({summary.message}). Abstract above is the source text.</p>}
                 </div>
                 <div className="panel">
                   <h3>Why this matters to your idea</h3>
-                  {relevance?.status === "loading" && <p className="muted">Checking relevance…</p>}
+                  {relevance?.status === "loading" && <FetchingText text="relevance" />}
                   {relevance?.status === "ok" && relevance.markdown && (
                     <>
                       <ReactMarkdown>{relevance.markdown}</ReactMarkdown>
                       {relevance.quotes?.map((q, i) => <blockquote key={i}>“{q}”</blockquote>)}
-                      <p className="muted small">quotes verified verbatim · {relevance.cached ? "cached" : "generated"}</p>
                     </>
                   )}
                   {relevance?.status === "ok" && !relevance.markdown && (
