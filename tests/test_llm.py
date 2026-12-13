@@ -73,6 +73,6 @@ def test_summary_and_relevance_budgets(monkeypatch):
 
     monkeypatch.setattr(llm_mod, "llm_text", fake_llm_text)
     generate_summary(DOC)
-    assert seen["max_tokens"] >= 2500
+    assert seen["max_tokens"] == 3000
     generate_relevance("my idea", DOC)
-    assert seen["max_tokens"] >= 2500
+    assert seen["max_tokens"] == 6000

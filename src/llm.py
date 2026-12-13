@@ -147,7 +147,7 @@ def generate_summary(doc: dict) -> tuple[str, str]:
                "Use only the text given. Plain English, no legal conclusions.",
         user=("Summarize this in a short paragraph plus 3 bullet points on its "
               "method and key ideas:\n\n" + _doc_text(doc)),
-        tier="fast", max_tokens=2500)
+        tier="fast", max_tokens=3000)
     return text, model
 
 
@@ -165,7 +165,7 @@ def generate_relevance(idea_text: str, doc: dict) -> tuple[str, list[str], str]:
             'Return JSON: {"markdown": "<2-3 short paragraphs: how this aligns with the '
             'idea and how it could help the inventor>", "quotes": ["<short verbatim quote '
             'from the document, copied exactly, 8-40 words>", ...]}'),
-        tier="fast", max_tokens=3000)
+        tier="fast", max_tokens=6000)
     try:
         data = extract_json(text)
         markdown = str(data.get("markdown", "")).strip()

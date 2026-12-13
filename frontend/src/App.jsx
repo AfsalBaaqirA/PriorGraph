@@ -307,7 +307,7 @@ export default function App() {
                   {summary?.status === "ok" && (
                     <>
                       <ReactMarkdown>{summary.summary}</ReactMarkdown>
-                      <p className="muted small">{summary.cached ? "cached" : "generated"} · {summary.model}</p>
+                      <p className="muted small">{summary.cached ? "cached" : "generated"}</p>
                     </>
                   )}
                   {summary?.status === "error" && <p className="muted">Summary unavailable right now ({summary.message}). Abstract above is the source text.</p>}

@@ -220,8 +220,8 @@ def summary(req: SummaryRequest, request: Request):
             raise HTTPException(status_code=429, detail="per-session summary limit reached")
         try:
             text, model = generate_summary(doc)
-        except LLMUnavailable as exc:
-            raise HTTPException(status_code=503, detail=f"LLM unavailable: {exc}")
+        except LLMUnavailable:
+            raise HTTPException(status_code=503, detail="LLM unavailable")
         set_summary(conn, doc["doc_id"], model, SUMMARY_PROMPT_VERSION, text)
         _rate_stamp(client)
         return {"summary": text, "model": model, "cached": False}
@@ -256,8 +256,8 @@ def relevance(req: RelevanceRequest, request: Request):
             raise HTTPException(status_code=429, detail="per-session generation limit reached")
         try:
             markdown_rel, raw_quotes, model = generate_relevance(req.idea, doc)
-        except LLMUnavailable as exc:
-            raise HTTPException(status_code=503, detail=f"LLM unavailable: {exc}")
+        except LLMUnavailable:
+            raise HTTPException(status_code=503, detail="LLM unavailable")
         quotes_ok = verified_quotes(
             raw_quotes, [doc.get("title", ""), doc.get("abstract", ""), doc.get("first_claim", "")])
         if not (markdown_rel and quotes_ok):
