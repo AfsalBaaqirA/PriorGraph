@@ -135,6 +135,7 @@ class ReportRequest(BaseModel):
     use_expansion: bool = True
 
 
+@app.get("/health")
 @app.get("/api/health")
 def health():
     return {"ok": True, "data_ready": data_ready()}

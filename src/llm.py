@@ -86,6 +86,7 @@ def llm_text(system: str, user: str, tier: str = "fast",
         for provider, model, base_url, api_key in chain:
             cooldown_key = f"{provider}:{model}"  # per-model: one model's 429 must not block sibling models
             if time.monotonic() < _cooldown_until.get(cooldown_key, 0):
+                errors.append(f"{provider}/{model}: cooling down after rate limit")
                 continue
             key = _cache_key(model, system, user, max_tokens)
             hit = get_llm_cache(conn, key)
@@ -97,11 +98,14 @@ def llm_text(system: str, user: str, tier: str = "fast",
             client = OpenAI(api_key=api_key, base_url=base_url, default_headers=headers)
             messages = [{"role": "system", "content": system},
                         {"role": "user", "content": user}]
-            for attempt in range(2):  # one repair retry on invalid/empty output
+            # Retry budget escalates: reasoning models return empty content when
+            # thinking tokens eat a small max_tokens, so attempt 2 gets more room.
+            budgets = (max_tokens, min(max(max_tokens * 3, 2500), 6000))
+            for attempt, budget in enumerate(budgets):
                 try:
                     resp = client.chat.completions.create(
                         model=model, messages=messages, temperature=0,
-                        max_tokens=max_tokens)
+                        max_tokens=budget)
                     content = (resp.choices[0].message.content or "").strip()
                 except Exception as exc:  # 429 / timeout / network: fall through chain
                     msg = f"{provider}/{model}: {type(exc).__name__}"
@@ -118,11 +122,12 @@ def llm_text(system: str, user: str, tier: str = "fast",
                 messages = messages + [
                     {"role": "assistant", "content": content},
                     {"role": "user", "content": "Your reply was empty. Return ONLY the requested output."}]
-                errors.append(f"{provider}/{model}: empty response")
+                if attempt == 0:
+                    errors.append(f"{provider}/{model}: empty response")
                 log_llm_call(conn, key, provider, model, tier, "invalid_json", "empty")
     finally:
         conn.close()
-    raise LLMUnavailable("all providers failed: " + "; ".join(errors[:4]))
+    raise LLMUnavailable("all providers failed: " + "; ".join(dict.fromkeys(errors))[:800])
 
 
 def _doc_text(doc: dict) -> str:
@@ -142,7 +147,7 @@ def generate_summary(doc: dict) -> tuple[str, str]:
                "Use only the text given. Plain English, no legal conclusions.",
         user=("Summarize this in a short paragraph plus 3 bullet points on its "
               "method and key ideas:\n\n" + _doc_text(doc)),
-        tier="fast", max_tokens=700)
+        tier="fast", max_tokens=2500)
     return text, model
 
 
@@ -160,7 +165,7 @@ def generate_relevance(idea_text: str, doc: dict) -> tuple[str, list[str], str]:
             'Return JSON: {"markdown": "<2-3 short paragraphs: how this aligns with the '
             'idea and how it could help the inventor>", "quotes": ["<short verbatim quote '
             'from the document, copied exactly, 8-40 words>", ...]}'),
-        tier="fast", max_tokens=800)
+        tier="fast", max_tokens=3000)
     try:
         data = extract_json(text)
         markdown = str(data.get("markdown", "")).strip()
