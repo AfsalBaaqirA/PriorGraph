@@ -1,12 +1,11 @@
 """Hybrid retriever: BM25 + dense (FAISS) -> RRF fusion (architecture.md §7).
 
-Papers-ready by design: indexes are built per source type (``patents.*`` /
-``papers.*``). Patents are indexed now; papers are indexed automatically by the
-same code path as soon as ``data/processed/papers.parquet`` exists (same schema),
-with no code changes. Until then the papers index is simply skipped.
+The global block is the HUPD patent corpus. Idea-driven slices (src/slices/)
+reuse the same block machinery with per-slice Parquet/index directories via
+``retriever_from_blocks``.
 
 CLI (from project root):
-    python -m src.agents.retriever build            # build every available index pair
+    python -m src.agents.retriever build            # build the global patent index
     python -m src.agents.retriever search "<query>" # hybrid top-10 smoke test
 """
 import argparse
@@ -32,10 +31,10 @@ if str(ROOT) not in sys.path:
 from src.config import CFG, Cfg          # noqa: E402
 from src.schemas import Candidate, Idea  # noqa: E402
 
-# source_type -> (file stem, parquet path). Papers join automatically when present.
+# Global source_type -> (file stem, parquet path). Paper blocks now come from
+# idea-driven slices (src/slices/), loaded via retriever_from_blocks.
 SOURCES: dict[str, tuple[str, Path]] = {
     "patent": ("patents", CFG.patents_parquet),
-    "paper": ("papers", CFG.papers_parquet),
 }
 
 STOPWORDS = {
@@ -91,18 +90,24 @@ def load_embedder(cfg: Cfg = CFG) -> SentenceTransformer:
     return model
 
 
-def _index_paths(cfg: Cfg, stem: str) -> dict[str, Path]:
+def _index_paths(cfg: Cfg, stem: str, index_dir: Path | None = None) -> dict[str, Path]:
+    base = Path(index_dir) if index_dir else cfg.index_dir
     return {
-        "faiss": cfg.index_dir / f"{stem}.faiss",
-        "bm25": cfg.index_dir / f"{stem}.bm25.pkl",
-        "doc_ids": cfg.index_dir / f"{stem}.doc_ids.npy",
+        "faiss": base / f"{stem}.faiss",
+        "bm25": base / f"{stem}.bm25.pkl",
+        "doc_ids": base / f"{stem}.doc_ids.npy",
     }
 
 
 def build_index(parquet: Path, source_type: str, cfg: Cfg = CFG,
-                embedder: SentenceTransformer | None = None) -> dict:
-    """Build one BM25+FAISS pair for a source type. Returns its manifest entry."""
-    stem = SOURCES[source_type][0]
+                embedder: SentenceTransformer | None = None,
+                index_dir: Path | None = None, stem: str | None = None) -> dict:
+    """Build one BM25+FAISS pair. Returns its manifest entry.
+
+    Defaults preserve the global layout; slices pass ``index_dir``/``stem``.
+    """
+    stem = stem or SOURCES[source_type][0]
+    index_dir = Path(index_dir) if index_dir else cfg.index_dir
     df = pd.read_parquet(parquet)
     texts = df["index_text"].astype(str).tolist()
     doc_ids = df["doc_id"].astype(str).tolist()
@@ -118,8 +123,8 @@ def build_index(parquet: Path, source_type: str, cfg: Cfg = CFG,
     index = faiss.IndexFlatIP(vectors.shape[1])  # cosine on unit vectors
     index.add(vectors)
 
-    cfg.index_dir.mkdir(parents=True, exist_ok=True)
-    paths = _index_paths(cfg, stem)
+    index_dir.mkdir(parents=True, exist_ok=True)
+    paths = _index_paths(cfg, stem, index_dir)
     faiss.write_index(index, str(paths["faiss"]))
     with open(paths["bm25"], "wb") as f:
         pickle.dump(bm25, f, protocol=4)
@@ -133,7 +138,7 @@ def build_index(parquet: Path, source_type: str, cfg: Cfg = CFG,
         "doc_ids_sha256": hashlib.sha256("\n".join(doc_ids).encode()).hexdigest(),
         "files": {k: {"path": str(v), "bytes": int(v.stat().st_size)} for k, v in paths.items()},
     }
-    print(f"built {stem}: rows={len(df)} dim={vectors.shape[1]} -> {cfg.index_dir}")
+    print(f"built {stem}: rows={len(df)} dim={vectors.shape[1]} -> {index_dir}")
     return entry
 
 
@@ -167,7 +172,7 @@ def build_all(cfg: Cfg = CFG, only: str | None = None) -> Path:
         "cpc_prefixes": list(cfg.cpc_prefixes),
         "year_range": list(cfg.year_range),
         "max_patents": cfg.max_patents,
-        "max_papers": cfg.max_papers,
+        "slice_max_papers": cfg.slice_max_papers,
         "embed_model": cfg.embed_model,
         "max_seq_length": cfg.max_seq_length,
         "faiss_index": cfg.faiss_index,
@@ -191,9 +196,12 @@ def build_all(cfg: Cfg = CFG, only: str | None = None) -> Path:
 class _Block:
     """One loaded index pair + its rows."""
 
-    def __init__(self, cfg: Cfg, source_type: str):
-        stem, parquet = SOURCES[source_type]
-        paths = _index_paths(cfg, stem)
+    def __init__(self, cfg: Cfg, source_type: str, parquet: Path | None = None,
+                 index_dir: Path | None = None, stem: str | None = None):
+        default_stem, default_parquet = SOURCES[source_type]
+        stem = stem or default_stem
+        parquet = Path(parquet) if parquet else default_parquet
+        paths = _index_paths(cfg, stem, index_dir)
         self.df = pd.read_parquet(parquet)
         self.rows = {str(r["doc_id"]): r for _, r in self.df.iterrows()}
         self.doc_ids = [str(x) for x in np.load(paths["doc_ids"], allow_pickle=False).tolist()]
@@ -204,6 +212,22 @@ class _Block:
             raise RuntimeError(
                 f"{stem} index misaligned (doc_ids={len(self.doc_ids)}, "
                 f"faiss={self.faiss.ntotal}, parquet={len(self.df)}); rebuild indexes")
+
+
+def retriever_from_blocks(blocks: dict[str, _Block], cfg: Cfg = CFG,
+                          embedder: SentenceTransformer | None = None) -> "Retriever":
+    """Build a Retriever over pre-loaded blocks (used for idea-driven slices)."""
+    obj = object.__new__(Retriever)
+    obj.cfg = cfg
+    obj.model = embedder or load_embedder(cfg)
+    obj._reranker = None
+    obj.blocks = blocks
+    return obj
+
+
+def load_block(cfg: Cfg, source_type: str, parquet: Path, index_dir: Path,
+               stem: str) -> _Block:
+    return _Block(cfg, source_type, parquet=parquet, index_dir=index_dir, stem=stem)
 
 
 class Retriever:
@@ -308,7 +332,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(prog="src.agents.retriever")
     sub = parser.add_subparsers(dest="cmd", required=True)
     p_build = sub.add_parser("build", help="build BM25+FAISS indexes for every available corpus")
-    p_build.add_argument("source", nargs="?", choices=["patent", "paper"],
+    p_build.add_argument("source", nargs="?", choices=["patent"],
                          help="build only this source type (default: all available)")
     p_search = sub.add_parser("search", help="hybrid top-10 smoke test")
     p_search.add_argument("query")

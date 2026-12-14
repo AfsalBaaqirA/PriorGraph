@@ -23,9 +23,10 @@ from pydantic import BaseModel, Field
 from src.agents.critic import verified_quotes
 from src.agents.parser import parse_idea_or_raw, raw_query
 from src.config import CFG, load_env_file
-from src.data.arxiv import search_arxiv
 from src.db import (connect_db, create_run, get_relevance, get_run, get_summary,
                     purge_expired_runs, set_relevance, set_summary)
+from src.slices.router import SliceRouter
+from src.sources.arxiv import ArxivAdapter
 from src.llm import (RELEVANCE_PROMPT_VERSION, SUMMARY_PROMPT_VERSION,
                      LLMUnavailable, generate_relevance, generate_summary)
 from src.agents.retriever import filter_by_rerank_score
@@ -47,6 +48,8 @@ _retriever = None
 _retriever_lock = threading.Lock()
 _build_state: dict = {"building": False, "ready": False, "error": None}
 _gen_times: dict[str, deque] = defaultdict(deque)
+_router: SliceRouter | None = None
+_slice_retrievers: dict[str, object] = {}
 
 
 def _index_files() -> list[Path]:
@@ -89,6 +92,22 @@ def get_retriever():
                 from src.agents.retriever import Retriever
                 _retriever = Retriever()
     return _retriever
+
+
+def get_router() -> SliceRouter:
+    global _router
+    if _router is None:
+        _router = SliceRouter()
+    return _router
+
+
+def get_slice_retriever(bundle):
+    cached = _slice_retrievers.get(bundle.slice_id)
+    if cached is None:
+        cached = get_router().store.load_retriever(
+            bundle, embedder=get_retriever().model)
+        _slice_retrievers[bundle.slice_id] = cached
+    return cached
 
 
 def _rate_ok(client: str) -> bool:
@@ -158,24 +177,32 @@ def explore(req: ExploreRequest):
     queries = [q.text for q in parsed.queries] or [idea_text]
     rerank_text = parsed.summary or idea_text
 
-    retriever = get_retriever()
-    results: list[dict] = []
-    fused = retriever.fuse("patent", queries)
-    ranked_patents = filter_by_rerank_score(
-        retriever.rerank(rerank_text, fused, top=TOP_PER_LANE), CFG.rerank_min_score)
-    for i, c in enumerate(ranked_patents, 1):
-        d = c.model_dump(); d.update(lane="Patent", lane_rank=i); results.append(d)
+    # Idea-driven slice routing: reuse a ready local slice when one matches;
+    # otherwise a background build starts and this request falls back below.
+    route = get_router().resolve(idea_text, parsed, use_expansion=req.use_expansion)
+    slice_retriever = (get_slice_retriever(route.bundle)
+                       if route.status == "ready" and route.bundle else None)
 
+    retriever = slice_retriever or get_retriever()
+    results: list[dict] = []
     papers_error = None
+    if "patent" in retriever.blocks:
+        fused = retriever.fuse("patent", queries)
+        ranked_patents = filter_by_rerank_score(
+            retriever.rerank(rerank_text, fused, top=TOP_PER_LANE), CFG.rerank_min_score)
+        for i, c in enumerate(ranked_patents, 1):
+            d = c.model_dump(); d.update(lane="Patent", lane_rank=i); results.append(d)
+
     try:
-        if "paper" in retriever.blocks:
-            # Local papers corpus (preferred): same hybrid+Rerank+gate path as patents.
-            fused_papers = retriever.fuse("paper", queries)
+        if slice_retriever is not None and "paper" in slice_retriever.blocks:
+            fused_papers = slice_retriever.fuse("paper", queries)
             ranked_papers = filter_by_rerank_score(
-                retriever.rerank(rerank_text, fused_papers, top=TOP_PER_LANE), CFG.rerank_min_score)
+                slice_retriever.rerank(rerank_text, fused_papers, top=TOP_PER_LANE),
+                CFG.rerank_min_score)
         else:
-            # Fallback until the papers corpus is built: live arXiv search.
-            papers = search_arxiv(" ".join(queries[:3]), max_results=TOP_PER_LANE)
+            # Slice still building (or no paper block): ephemeral one-page arXiv
+            # results for immediacy; the background build persists them locally.
+            papers = ArxivAdapter().search_live(" ".join(queries[:3]), max_results=TOP_PER_LANE)
             cands = [Candidate(doc_id=p["doc_id"], source=p["source"], source_type="paper",
                                title=p["title"], abstract=p["abstract"], url=p["url"],
                                date=p["date"], labels=p["labels"]) for p in papers]
@@ -197,7 +224,12 @@ def explore(req: ExploreRequest):
         conn.close()
     return {"run_token": run_token, "parsed": parsed.model_dump(),
             "parse_fallback": parse_fb, "results": results, "papers_error": papers_error,
-            "rerank_min_score": CFG.rerank_min_score}
+            "rerank_min_score": CFG.rerank_min_score, "slice": route.as_dict()}
+
+
+@app.get("/api/slices/{slice_id}/status")
+def slice_status(slice_id: str):
+    return get_router().status(slice_id)
 
 
 @app.get("/api/runs/{run_token}")
@@ -280,11 +312,14 @@ def relevance(req: RelevanceRequest, request: Request):
 @app.post("/api/report")
 def report(req: ReportRequest):
     from src.orchestrator import run_detailed
+    route = get_router().resolve(req.idea.strip(), None, use_expansion=req.use_expansion)
+    retriever = (get_slice_retriever(route.bundle)
+                 if route.status == "ready" and route.bundle else get_retriever())
     outcome = run_detailed(req.idea.strip(), expansion=req.use_expansion,
-                           retriever=get_retriever())
+                           retriever=retriever)
     return {"report": outcome.report.model_dump(), "run_token": outcome.run_token,
             "metrics": outcome.metrics, "parse_fallback": outcome.parse_fallback,
-            "skipped_judge": outcome.skipped_judge}
+            "skipped_judge": outcome.skipped_judge, "slice": route.as_dict()}
 
 
 # Production: serve the built React frontend from the same process when present.

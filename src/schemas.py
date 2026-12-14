@@ -1,4 +1,5 @@
 """Pydantic contracts between pipeline stages (architecture.md §9)."""
+import re
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -24,6 +25,70 @@ class Idea(BaseModel):
     features: list[Feature] = Field(min_length=3, max_length=6)
     queries: list[Query] = Field(min_length=6, max_length=10)
     cpc_hints: list[str] | None = None
+
+
+_CPC_RE = re.compile(r"^[A-HY]\d{2}[A-Z0-9]*$")
+
+
+class SliceSpec(BaseModel):
+    """LLM-proposed data slice for one idea (validated deterministically before use)."""
+    slice_name: str = "custom slice"
+    keywords: list[str] = Field(min_length=1, max_length=12)
+    cpc_prefixes: list[str] = Field(default_factory=list, max_length=12)
+    arxiv_categories: list[str] = Field(default_factory=list, max_length=8)
+    year_min: int = Field(default=2013, ge=1991, le=2100)
+    year_max: int = Field(default=2018, ge=1991, le=2100)
+    countries: list[str] = Field(default_factory=lambda: ["US"], max_length=6)
+    max_patents: int = Field(default=5000, ge=10, le=20000)
+    max_papers: int = Field(default=2000, ge=10, le=10000)
+    sources: list[str] = Field(default_factory=lambda: ["hupd", "arxiv"], max_length=6)
+
+    @field_validator("keywords", mode="before")
+    @classmethod
+    def _clean_keywords(cls, v):
+        if not isinstance(v, list):
+            return v
+        out, seen = [], set()
+        for item in v:
+            s = " ".join(str(item).split())[:80]
+            if s and s.lower() not in seen:
+                seen.add(s.lower()); out.append(s)
+        return out
+
+    @field_validator("cpc_prefixes", mode="before")
+    @classmethod
+    def _clean_cpc(cls, v):
+        if not isinstance(v, list):
+            return v
+        out, seen = [], set()
+        for item in v:
+            s = re.sub(r"[\s/]", "", str(item)).upper()
+            if _CPC_RE.match(s) and s not in seen:
+                seen.add(s); out.append(s)
+        return out
+
+    @field_validator("arxiv_categories", "countries", "sources", mode="before")
+    @classmethod
+    def _clean_str_lists(cls, v):
+        if not isinstance(v, list):
+            return v
+        out, seen = [], set()
+        for item in v:
+            s = str(item).strip()
+            if s and s.lower() not in seen:
+                seen.add(s.lower()); out.append(s)
+        return out
+
+    @field_validator("countries", mode="after")
+    @classmethod
+    def _upper_countries(cls, v):
+        return [c.upper()[:2] for c in v]
+
+    @model_validator(mode="after")
+    def _year_order(self):
+        if self.year_min > self.year_max:
+            raise ValueError("year_min must be <= year_max")
+        return self
 
 
 class Candidate(BaseModel):

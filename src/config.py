@@ -23,17 +23,21 @@ class Cfg:
     cpc_prefixes: tuple[str, ...] = ("A61B6", "A61B5", "G01R33", "G06T7", "G06T11")
     year_range: tuple[int, int] = (2017, 2017)
     max_patents: int = 5_000
-    max_papers: int = 5_000  # papers deferred (arXiv/Kaggle skipped for now)
     sample_seed: int = 42
     force_include_ids: tuple[str, ...] = ()
     corpus_version: str = "v1-medical-2017"
-    paper_categories: tuple[str, ...] = ("eess.IV", "cs.CV", "physics.med-ph")
-    paper_keywords: tuple[str, ...] = (
-        "medical imaging", "MRI tumor segmentation", "computed tomography imaging",
-        "ultrasound imaging", "X-ray medical imaging", "radiology image analysis",
-        "medical image reconstruction", "PET imaging oncology", "fundus imaging",
-        "mammography image analysis",
-    )
+
+    # --- Idea-driven slices (src/slices/, src/sources/) ---
+    slice_max_patents: int = 5_000
+    slice_max_papers: int = 2_000
+    arxiv_endpoint: str = "https://export.arxiv.org/api/query"
+    arxiv_page_size: int = 100
+    arxiv_max_pages: int = 3
+    arxiv_min_delay_s: float = 3.0
+    # Future adapter endpoints (config only; adapters register in src/sources):
+    bigquery_project: str = ""
+    bigquery_patent_table: str = "patents-public-data.patents.publications"
+    patentsview_endpoint: str = "https://search.patentsview.org/api/v1"
 
     # --- Retrieval / pipeline knobs (architecture.md §5, §7) ---
     k_rrf: int = 60
@@ -64,7 +68,7 @@ class Cfg:
     db_path: Path = ROOT / "data" / "app.db"
     meta_feather: Path = ROOT / "data" / "raw" / "hf" / "hupd_metadata_2022-02-22.feather"
     patents_parquet: Path = ROOT / "data" / "processed" / "patents.parquet"
-    papers_parquet: Path = ROOT / "data" / "processed" / "papers.parquet"
+    slices_dir: Path = ROOT / "data" / "slices"
 
     @property
     def cpc_prefixes_norm(self) -> tuple[str, ...]:

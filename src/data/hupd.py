@@ -57,29 +57,101 @@ def iso_date(raw: str) -> str:
     return f"{raw[:4]}-{raw[4:6]}-{raw[6:8]}" if len(raw) == 8 and raw.isdigit() else raw
 
 
-def wanted_ids() -> tuple[set[str], int]:
-    """Application numbers in (year_range x main-CPC prefixes), from the metadata feather."""
-    feather = CFG.meta_feather
-    if not feather.exists():
-        feather = Path(hf_hub_download(
-            REPO_ID, "hupd_metadata_2022-02-22.feather", repo_type="dataset",
-            local_dir=str(CFG.raw_dir), token=hf_token()))
-    meta = pd.read_feather(feather)
+def ensure_feather(feather: Path | None = None) -> Path:
+    """Return the metadata feather path, downloading it once if missing."""
+    feather = Path(feather) if feather else CFG.meta_feather
+    if feather.exists():
+        return feather
+    return Path(hf_hub_download(
+        REPO_ID, "hupd_metadata_2022-02-22.feather", repo_type="dataset",
+        local_dir=str(CFG.raw_dir), token=hf_token()))
+
+
+def _slice_mask(meta, cpc_prefixes, year_range, keywords=()):
     years = pd.to_datetime(meta["filing_date"]).dt.year
-    mask = years.between(*CFG.year_range) & meta["main_cpc_label"].map(norm_cpc).str.startswith(
-        CFG.cpc_prefixes_norm)
+    mask = years.between(year_range[0], year_range[1])
+    prefixes = tuple(norm_cpc(p) for p in cpc_prefixes)
+    if prefixes:
+        mask = mask & meta["main_cpc_label"].map(norm_cpc).str.startswith(prefixes)
+    elif keywords:
+        title = meta["invention_title"].astype(str).str.lower() if "invention_title" in meta else meta["application_number"].astype(str)
+        kw_mask = title.str.contains("|".join(re.escape(str(k).lower()) for k in keywords), regex=True)
+        mask = mask & kw_mask
+    return mask
+
+
+def select_application_ids(cpc_prefixes, year_range, keywords=(), feather: Path | None = None,
+                           download: bool = True) -> tuple[set[str], int]:
+    """Application numbers in (years x main-CPC prefixes), from the metadata feather.
+
+    With no prefixes, falls back to invention-title keyword matching.
+    """
+    feather_path = Path(feather) if feather else CFG.meta_feather
+    if not feather_path.exists():
+        if not download:
+            return set(), 0
+        feather_path = ensure_feather(feather_path)
+    meta = pd.read_feather(feather_path, columns=["application_number", "filing_date",
+                                                  "main_cpc_label", "invention_title"])
+    mask = _slice_mask(meta, cpc_prefixes, year_range, keywords)
     wanted = set(meta.loc[mask, "application_number"].astype(str))
     return wanted, int(mask.sum())
 
 
-def download_year_tars() -> list[Path]:
+def count_candidates(cpc_prefixes, year_range, keywords=(), feather: Path | None = None) -> int | None:
+    """Candidate count from the local feather only (None if not downloaded yet)."""
+    feather_path = Path(feather) if feather else CFG.meta_feather
+    if not feather_path.exists():
+        return None
+    _wanted, n = select_application_ids(cpc_prefixes, year_range, keywords,
+                                        feather=feather_path, download=False)
+    return n
+
+
+def wanted_ids() -> tuple[set[str], int]:
+    """Application numbers for the locked CFG slice (original builder behaviour)."""
+    return select_application_ids(CFG.cpc_prefixes_norm, CFG.year_range)
+
+
+def download_year_tars(years=None) -> list[Path]:
+    if years is None:
+        years = range(CFG.year_range[0], CFG.year_range[1] + 1)
     paths = []
-    for year in range(CFG.year_range[0], CFG.year_range[1] + 1):
+    for year in years:
         path = hf_hub_download(
             REPO_ID, f"data/{year}.tar.gz", repo_type="dataset",
             local_dir=str(CFG.raw_dir), token=hf_token())
         paths.append(Path(path))
     return paths
+
+
+def cached_year_tars() -> dict[int, Path]:
+    """Years whose tarball is already downloaded under data/raw/hf/data/."""
+    out = {}
+    data_dir = CFG.raw_dir / "data"
+    if data_dir.exists():
+        for p in data_dir.glob("*.tar.gz"):
+            year = p.name[: -len(".tar.gz")]
+            if year.isdigit():
+                out[int(year)] = p
+    return out
+
+
+def iter_records(tar_paths, wanted) -> "list[dict]":
+    """Stream tarballs, yielding unified rows for wanted application numbers."""
+    rows: list[dict] = []
+    for tar_path in tar_paths:
+        with tarfile.open(tar_path, "r:gz") as tf:
+            for member in tf:
+                if not (member.isfile() and member.name.endswith(".json")):
+                    continue
+                app_no = member.name.rsplit("/", 1)[-1][:-5]
+                if app_no not in wanted:
+                    continue
+                row = to_row(json.load(tf.extractfile(member)))
+                if row is not None:
+                    rows.append(row)
+    return rows
 
 
 def to_row(d: dict) -> dict | None:
