@@ -9,6 +9,7 @@ Run:  uvicorn src.api:app --port 8000   (from project root)
 """
 import hashlib
 import logging
+import os
 import threading
 import time
 import uuid
@@ -38,9 +39,26 @@ TOP_PER_LANE = 15
 SUMMARY_LIMIT_PER_HOUR = 20
 
 app = FastAPI(title="PriorGraph API")
+
+_DEV_ORIGINS = ("http://localhost:5173", "http://127.0.0.1:5173")
+
+
+def _allowed_origins() -> list[str]:
+    load_env_file()
+    raw = os.environ.get("ALLOWED_ORIGINS", "")
+    origins = [o.strip().rstrip("/") for o in raw.split(",") if o.strip()]
+    for dev in _DEV_ORIGINS:
+        if dev not in origins:
+            origins.append(dev)
+    return origins
+
+
+load_env_file()
+_origin_regex = (os.environ.get("ALLOWED_ORIGIN_REGEX") or "").strip() or None
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=_allowed_origins(),
+    allow_origin_regex=_origin_regex,
     allow_methods=["*"], allow_headers=["*"],
 )
 
@@ -63,6 +81,10 @@ def data_ready() -> bool:
 def _background_build() -> None:
     _build_state.update(building=True, error=None)
     try:
+        # Persistent data lives in an HF Storage Bucket: pull the base corpus +
+        # indexes first when the local disk is empty (no-op without the env var).
+        from src.data.hub import ensure_base_data
+        ensure_base_data(CFG)
         if not CFG.patents_parquet.exists():
             from src.data.hupd import build as build_corpus
             build_corpus()

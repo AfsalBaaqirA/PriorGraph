@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 
 from src.agents.slice_generator import generate_slice_or_fallback
 from src.config import CFG, Cfg
+from src.data.hub import SliceBucket
 from src.schemas import Idea, SliceSpec
 from src.slices.store import SliceBundle, SliceStore
 from src.slices.validation import ValidatedSlice, validate_slice_spec
@@ -34,11 +35,51 @@ class RouteResult:
 
 
 class SliceRouter:
-    def __init__(self, cfg: Cfg = CFG, store: SliceStore | None = None):
+    def __init__(self, cfg: Cfg = CFG, store: SliceStore | None = None,
+                 bucket: SliceBucket | None = None):
         self.cfg = cfg
         self.store = store or SliceStore(cfg)
+        self.bucket = bucket if bucket is not None else SliceBucket()
         self._building: set[str] = set()
+        self._download_locks: dict[str, threading.Lock] = {}
         self._lock = threading.Lock()
+
+    def _publish_async(self, bundle: SliceBundle | None) -> None:
+        """Upload a completed slice in the background (best-effort)."""
+        if bundle is None or not bundle.ready or not self.bucket.enabled:
+            return
+        root, slice_id, bucket = bundle.root, bundle.slice_id, self.bucket
+
+        def _upload():
+            try:
+                bucket.upload_slice(root, slice_id)
+            except Exception:
+                pass
+
+        threading.Thread(target=_upload, daemon=True).start()
+
+    def _download_lock(self, slice_id: str) -> threading.Lock:
+        with self._lock:
+            return self._download_locks.setdefault(slice_id, threading.Lock())
+
+    def _try_remote(self, validated: ValidatedSlice) -> SliceBundle | None:
+        """Fetch a completed slice from the data bucket if it exists there."""
+        if not self.bucket.enabled:
+            return None
+        slice_id = self.store.slice_id_for(validated)
+        existing = self.store.load_bundle(slice_id)
+        if existing is not None and existing.ready:
+            return existing
+        if not self.bucket.exists(slice_id):
+            return None
+        with self._download_lock(slice_id):
+            existing = self.store.load_bundle(slice_id)
+            if existing is not None and existing.ready:
+                return existing
+            if not self.bucket.download_slice(slice_id, self.store.bundle_dir(slice_id)):
+                return None
+            bundle = self.store.load_bundle(slice_id)
+            return bundle if bundle is not None and bundle.ready else None
 
     def _start_build(self, validated: ValidatedSlice) -> str:
         slice_id = self.store.slice_id_for(validated)
@@ -49,7 +90,8 @@ class SliceRouter:
 
         def _run():
             try:
-                self.store.ensure_slice(validated)
+                bundle = self.store.ensure_slice(validated)
+                self._publish_async(bundle)
             except Exception:
                 pass  # manifest records the failure; next request may retry
             finally:
@@ -81,8 +123,13 @@ class SliceRouter:
         if match is not None and match.ready:
             return RouteResult(status="ready", validated=validated, bundle=match,
                                slice_fallback=used_fb)
+        remote = self._try_remote(validated)
+        if remote is not None:
+            return RouteResult(status="ready", validated=validated, bundle=remote,
+                               slice_fallback=used_fb)
         if build:
             bundle = self.store.ensure_slice(validated)
+            self._publish_async(bundle)
             return RouteResult(status="ready", validated=validated, bundle=bundle,
                                slice_fallback=used_fb)
         slice_id = self._start_build(validated)
