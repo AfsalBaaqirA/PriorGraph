@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AnimatePresence, MotionConfig } from "framer-motion";
+import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 import {
   AlertTriangle,
   Database,
@@ -11,6 +11,7 @@ import "./App.css";
 import { API_BASE, apiPost } from "./api";
 import Header from "./components/Header";
 import ExploreForm from "./components/ExploreForm";
+import LoadingState from "./components/LoadingState";
 import SliceStatus from "./components/SliceStatus";
 import ParsedIdea from "./components/ParsedIdea";
 import TimelineSection from "./components/TimelineSection";
@@ -22,6 +23,7 @@ export default function App() {
   const [submittedIdea, setSubmittedIdea] = useState("");
   const [useExpansion, setUseExpansion] = useState(true);
   const [busy, setBusy] = useState("");
+  const [searching, setSearching] = useState(false);
   const [error, setError] = useState("");
   const [results, setResults] = useState([]);
   const [parsed, setParsed] = useState(null);
@@ -130,26 +132,32 @@ export default function App() {
         return;
       }
       setError("");
-      setBusy("Searching patents & papers…");
       setReport(null);
+      setSearching(true);
+      setHasSearched(true);
+      setParsed(null);
+      setParseFallback(false);
+      setSlice(null);
+      setResults([]);
+      setSelected(0);
+      setBusy("Searching patents & papers…");
       try {
         const data = await apiPost("/api/explore", {
           idea: text,
           use_expansion: useExpansion,
         });
         setResults(data.results || []);
-        setHasSearched(true);
         setParsed(data.parsed || null);
         setParseFallback(!!data.parse_fallback);
         setRunToken(data.run_token);
         setSubmittedIdea(text);
         setSlice(data.slice || null);
-        setSelected(0);
         window.history.replaceState(null, "", `?run=${data.run_token}`);
       } catch (err) {
         setError(err.message);
       } finally {
         setBusy("");
+        setSearching(false);
       }
     },
     [useExpansion],
@@ -188,65 +196,78 @@ export default function App() {
   return (
     <MotionConfig reducedMotion="user">
       <div className="app">
-        <div className="bg" aria-hidden="true">
-          <span className="orb orb-1" />
-          <span className="orb orb-2" />
-          <span className="orb orb-3" />
-        </div>
+        <div className="bg" aria-hidden="true" />
 
         <Header backendReady={backendReady} />
 
-        <main className="page">
-          <section className="hero">
-            <span className="eyebrow">
-              <Sparkles size={13} /> Idea-driven prior-art search
-            </span>
-            <h1>
-              Find the prior art <span className="grad">behind your idea.</span>
-            </h1>
-            <p className="tagline">
-              Describe your invention. PriorGraph builds a focused slice of patents and papers
-              around it, then ranks what matters with quote-verified relevance.
-            </p>
-            <div className="notice">
-              <ShieldAlert size={15} />
-              <span>
-                <strong>Exploration only, not legal advice.</strong> Don’t paste a real
-                unpublished invention — free LLM tiers may log or train on inputs. Your idea is
-                hashed, never stored raw.
+        <main className={`page ${hasSearched ? "is-active" : "is-landing"}`}>
+          {!hasSearched && (
+            <motion.section
+              className="hero"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.35, ease: "easeOut" }}
+            >
+              <span className="eyebrow">
+                <Sparkles size={12} /> Idea-driven prior-art search
               </span>
-            </div>
-          </section>
+              <h1>
+                Find the prior art <span className="grad">behind your idea.</span>
+              </h1>
+              <p className="tagline">
+                Describe your invention. PriorGraph builds a focused slice of patents and
+                papers around it, then ranks what matters with quote-verified relevance.
+              </p>
+            </motion.section>
+          )}
 
           {backendReady === "building" && (
             <div className="banner">
-              <Database size={15} /> First-run setup: building corpus &amp; indexes on the
+              <Database size={14} /> First-run setup: building corpus &amp; indexes on the
               server (one-off, a few minutes)…
             </div>
           )}
           {backendReady === "error" && (
             <div className="banner error">
-              <AlertTriangle size={15} /> Server data setup failed — see backend terminal logs.
+              <AlertTriangle size={14} /> Server data setup failed — see backend terminal logs.
             </div>
           )}
           {error && (
             <div className="banner error" role="alert">
-              <AlertTriangle size={15} /> {error}
+              <AlertTriangle size={14} /> {error}
             </div>
           )}
 
-          <ExploreForm
-            idea={idea}
-            setIdea={setIdea}
-            useExpansion={useExpansion}
-            setUseExpansion={setUseExpansion}
-            busy={busy}
-            disabled={backendReady === "building"}
-            onSubmit={handleExplore}
-            runToken={runToken}
-          />
+          <motion.div
+            layout="position"
+            transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
+            className={`composer-wrap ${hasSearched ? "active" : "landing"}`}
+          >
+            <ExploreForm
+              idea={idea}
+              setIdea={setIdea}
+              useExpansion={useExpansion}
+              setUseExpansion={setUseExpansion}
+              busy={busy}
+              disabled={backendReady === "building"}
+              onSubmit={handleExplore}
+              runToken={runToken}
+            />
+            {!hasSearched && (
+              <p className="landing-note">
+                <ShieldAlert size={13} />
+                <span>
+                  Exploration only, not legal advice. Don’t paste a real unpublished invention —
+                  free LLM tiers may log or train on inputs. Your idea is hashed, never stored
+                  raw.
+                </span>
+              </p>
+            )}
+          </motion.div>
 
-          {hasSearched && slice && (
+          {searching && <LoadingState />}
+
+          {!searching && hasSearched && slice && (
             <SliceStatus
               key={slice.slice_id}
               slice={slice}
@@ -255,12 +276,12 @@ export default function App() {
             />
           )}
 
-          {hasSearched && <ParsedIdea parsed={parsed} parseFallback={parseFallback} />}
+          {!searching && hasSearched && <ParsedIdea parsed={parsed} parseFallback={parseFallback} />}
 
-          {hasSearched && results.length === 0 && (
+          {!searching && hasSearched && !error && results.length === 0 && (
             <section className="glass empty">
               <div className="empty-icon">
-                <SearchX size={20} />
+                <SearchX size={18} />
               </div>
               <h2>No sufficiently relevant matches yet</h2>
               <p>
@@ -271,7 +292,7 @@ export default function App() {
             </section>
           )}
 
-          {hasSearched && results.length > 0 && (
+          {!searching && hasSearched && results.length > 0 && (
             <div className="results">
               <TimelineSection
                 results={results}
@@ -291,19 +312,23 @@ export default function App() {
             </div>
           )}
 
-          <ReportSection
-            report={report}
-            reportBusy={reportBusy}
-            onGenerate={handleReport}
-          />
+          {!searching && hasSearched && (
+            <ReportSection
+              report={report}
+              reportBusy={reportBusy}
+              onGenerate={handleReport}
+            />
+          )}
 
-          <footer>
-            <div className="foot-row">
-              <Database size={12} /> Patents from HUPD · Papers from arXiv · Corpora local to
-              each idea-driven slice
-            </div>
-            <div>Exploration only — not legal advice.</div>
-          </footer>
+          {hasSearched && (
+            <footer>
+              <div className="foot-row">
+                <Database size={11} /> Patents from HUPD · Papers from arXiv · Corpora local to
+                each idea-driven slice
+              </div>
+              <div>Exploration only — not legal advice.</div>
+            </footer>
+          )}
         </main>
       </div>
     </MotionConfig>

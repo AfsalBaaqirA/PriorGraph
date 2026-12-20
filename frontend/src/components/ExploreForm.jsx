@@ -31,10 +31,10 @@ export default function ExploreForm({
   };
 
   return (
-    <form className="glass explore" onSubmit={onSubmit}>
+    <form className="explore" onSubmit={onSubmit} aria-busy={!!busy}>
       <div className="explore-head">
         <label className="field-label" htmlFor="idea">
-          <Lightbulb size={16} />
+          <Lightbulb size={14} />
           Describe your invention idea
         </label>
         <span className={`char-count ${len >= 20 ? "ok" : ""}`}>
@@ -43,7 +43,7 @@ export default function ExploreForm({
       </div>
       <textarea
         id="idea"
-        rows={4}
+        rows={3}
         value={idea}
         onChange={(e) => setIdea(e.target.value)}
         placeholder="e.g. A wearable patch that measures sweat conductivity and warns when hydration drops…"
@@ -59,13 +59,13 @@ export default function ExploreForm({
           <span>AI query expansion</span>
         </label>
         <button className="btn-primary" type="submit" disabled={!!busy || disabled}>
-          {busy ? <Loader2 size={16} className="spin" /> : <Search size={16} />}
-          {busy || "Explore prior art"}
+          {busy ? <Loader2 size={14} className="spin" /> : <Search size={14} />}
+          Explore
         </button>
       </div>
       {runToken && (
         <div className="share-row">
-          <Link2 size={13} />
+          <Link2 size={12} />
           <span>Share this run</span>
           <code>?run={runToken}</code>
           <button
@@ -75,7 +75,7 @@ export default function ExploreForm({
             title="Copy share link"
             aria-label="Copy share link"
           >
-            {copied ? <Check size={13} /> : <Copy size={13} />}
+            {copied ? <Check size={12} /> : <Copy size={12} />}
           </button>
           <span>· no login · stored 30 days</span>
         </div>

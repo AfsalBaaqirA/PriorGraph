@@ -1,4 +1,11 @@
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
 body {
   margin: 0;
-  background: #05060a;
+  background: #000000;
+  color: #ededed;
 }
