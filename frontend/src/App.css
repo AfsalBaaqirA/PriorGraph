@@ -41,7 +41,7 @@ body {
   background: var(--bg);
   color: var(--text);
   font-family: var(--font-sans);
-  font-size: 14px;
+  font-size: 16px;
   line-height: 1.55;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
@@ -169,14 +169,14 @@ a {
 }
 
 .brand-name {
-  font-size: 13.5px;
+  font-size: 15.5px;
   font-weight: 600;
   letter-spacing: -0.01em;
   color: var(--white);
 }
 
 .brand-sub {
-  font-size: 11.5px;
+  font-size: 13.5px;
   color: var(--dim);
   padding-left: 10px;
   border-left: 1px solid var(--line-2);
@@ -192,7 +192,7 @@ a {
   border-radius: 999px;
   border: 1px solid var(--line-2);
   background: rgba(255, 255, 255, 0.02);
-  font-size: 11.5px;
+  font-size: 13.5px;
   color: var(--muted);
   white-space: nowrap;
 }
@@ -263,7 +263,7 @@ a {
   border: 1px solid var(--line-2);
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.025);
-  font-size: 10.5px;
+  font-size: 12.5px;
   font-weight: 500;
   letter-spacing: 0.1em;
   text-transform: uppercase;
@@ -272,7 +272,7 @@ a {
 
 .hero h1 {
   margin: 16px 0 12px;
-  font-size: clamp(1.7rem, 4.2vw, 2.45rem);
+  font-size: clamp(1.825rem, 4.2vw, 2.575rem);
   font-weight: 600;
   line-height: 1.12;
   letter-spacing: -0.04em;
@@ -287,7 +287,7 @@ a {
 .tagline {
   margin: 0 auto;
   max-width: 540px;
-  font-size: 13.5px;
+  font-size: 15.5px;
   line-height: 1.65;
   color: var(--muted);
 }
@@ -303,7 +303,7 @@ a {
   border: 1px solid var(--line-2);
   border-radius: var(--radius-sm);
   background: rgba(255, 255, 255, 0.03);
-  font-size: 12.5px;
+  font-size: 14.5px;
   line-height: 1.5;
   color: var(--text-2);
 }
@@ -369,7 +369,7 @@ a {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 11.5px;
+  font-size: 13.5px;
   font-weight: 500;
   color: var(--muted);
   letter-spacing: 0.01em;
@@ -377,7 +377,7 @@ a {
 
 .char-count {
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 12.5px;
   color: var(--dim);
   white-space: nowrap;
 }
@@ -395,7 +395,7 @@ a {
   outline: none;
   background: transparent;
   color: var(--text);
-  font-size: 14px;
+  font-size: 16px;
   line-height: 1.6;
   resize: none;
   transition: min-height 0.35s var(--ease);
@@ -424,7 +424,7 @@ a {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: 14px;
   color: var(--muted);
   cursor: pointer;
   user-select: none;
@@ -487,7 +487,7 @@ a {
   border: 1px solid var(--white);
   background: var(--white);
   color: var(--black);
-  font-size: 12.5px;
+  font-size: 14.5px;
   font-weight: 600;
   letter-spacing: -0.005em;
   white-space: nowrap;
@@ -522,7 +522,7 @@ a {
   border: 1px solid var(--line-2);
   background: transparent;
   color: var(--text-2);
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 500;
   text-decoration: none;
   white-space: nowrap;
@@ -549,13 +549,13 @@ a {
   margin-top: 10px;
   padding-top: 10px;
   border-top: 1px solid #161616;
-  font-size: 11px;
+  font-size: 13px;
   color: var(--dim);
 }
 
 .share-row code {
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 12.5px;
   color: #adadad;
   background: #0d0d0d;
   border: 1px solid #1e1e1e;
@@ -590,7 +590,7 @@ a {
   margin: 14px auto 0;
   max-width: 560px;
   padding: 0 6px;
-  font-size: 11px;
+  font-size: 13px;
   line-height: 1.55;
   color: #5f5f5f;
   text-align: center;
@@ -616,7 +616,7 @@ a {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: 14px;
   color: var(--muted);
   padding: 2px 2px 4px;
 }
@@ -757,7 +757,7 @@ a {
 
 .slice-title strong {
   display: block;
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 550;
   color: var(--white);
   letter-spacing: -0.005em;
@@ -766,7 +766,7 @@ a {
 .slice-title span {
   display: block;
   margin-top: 2px;
-  font-size: 11.5px;
+  font-size: 13.5px;
   color: var(--muted);
   line-height: 1.45;
 }
@@ -786,7 +786,7 @@ a {
   border: 1px solid #232323;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.02);
-  font-size: 10.5px;
+  font-size: 12.5px;
   line-height: 1.4;
   color: #9d9d9d;
   white-space: nowrap;
@@ -814,7 +814,7 @@ a {
   align-items: flex-start;
   gap: 6px;
   margin: 10px 0 0;
-  font-size: 11.5px;
+  font-size: 13.5px;
   line-height: 1.5;
   color: var(--muted);
 }
@@ -840,7 +840,7 @@ a {
   padding: 11px 14px;
   list-style: none;
   cursor: pointer;
-  font-size: 12px;
+  font-size: 14px;
   color: var(--muted);
   user-select: none;
 }
@@ -870,14 +870,14 @@ a {
 
 .parsed-title {
   margin: 12px 0 0;
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 550;
   color: var(--text);
 }
 
 .parsed-summary {
   margin: 5px 0 0;
-  font-size: 12px;
+  font-size: 14px;
   line-height: 1.6;
   color: var(--muted);
 }
@@ -891,7 +891,7 @@ a {
 }
 
 .mini-label {
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -916,7 +916,7 @@ a {
   border: 1px solid #1b1b1b;
   border-radius: 8px;
   background: rgba(255, 255, 255, 0.015);
-  font-size: 11.5px;
+  font-size: 13.5px;
   line-height: 1.5;
   color: var(--text-2);
 }
@@ -924,7 +924,7 @@ a {
 .q-style {
   flex-shrink: 0;
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 12px;
   color: var(--dim);
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -935,7 +935,7 @@ a {
   align-items: flex-start;
   gap: 6px;
   margin: 10px 0 0;
-  font-size: 11px;
+  font-size: 13px;
   color: var(--dim);
 }
 
@@ -972,7 +972,7 @@ a {
   align-items: center;
   gap: 8px;
   margin: 0;
-  font-size: 13.5px;
+  font-size: 15.5px;
   font-weight: 600;
   letter-spacing: -0.01em;
   color: var(--white);
@@ -985,7 +985,7 @@ a {
 
 .section-sub {
   margin: 4px 0 0;
-  font-size: 11.5px;
+  font-size: 13.5px;
   color: var(--muted);
 }
 
@@ -994,7 +994,7 @@ a {
   flex-wrap: wrap;
   align-items: center;
   gap: 12px;
-  font-size: 11px;
+  font-size: 13px;
   color: var(--muted);
 }
 
@@ -1054,7 +1054,7 @@ a {
   padding: 1px 5px;
   border-radius: 4px;
   background: #000;
-  font-size: 9.5px;
+  font-size: 11.5px;
   font-weight: 600;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -1074,7 +1074,7 @@ a {
   justify-content: center;
   padding: 0;
   border-radius: 50%;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 650;
   font-family: var(--font-mono);
   line-height: 1;
@@ -1128,7 +1128,7 @@ a {
   position: absolute;
   top: 0;
   transform: translateX(-50%);
-  font-size: 9.5px;
+  font-size: 11.5px;
   font-family: var(--font-mono);
   color: #606060;
   white-space: nowrap;
@@ -1149,7 +1149,7 @@ a {
   margin-top: 30px;
   padding-top: 12px;
   border-top: 1px solid #171717;
-  font-size: 11px;
+  font-size: 13px;
   color: var(--dim);
 }
 
@@ -1167,7 +1167,7 @@ a {
   border-radius: 8px;
   background: #0b0b0b;
   color: var(--text-2);
-  font-size: 11.5px;
+  font-size: 13.5px;
   outline: none;
   text-overflow: ellipsis;
 }
@@ -1203,7 +1203,7 @@ a {
   border-radius: 5px;
   border: 1px solid #2a2a2a;
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 11.5px;
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -1223,7 +1223,7 @@ a {
 
 .detail h2 {
   margin: 9px 0 0;
-  font-size: 16px;
+  font-size: 18px;
   font-weight: 560;
   line-height: 1.38;
   letter-spacing: -0.015em;
@@ -1241,7 +1241,7 @@ a {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 11px;
+  font-size: 13px;
   color: var(--muted);
 }
 
@@ -1254,7 +1254,7 @@ a {
   margin: 14px 0 0;
   padding-left: 12px;
   border-left: 2px solid #242424;
-  font-size: 12.5px;
+  font-size: 14.5px;
   line-height: 1.7;
   color: #a3a3a3;
 }
@@ -1284,7 +1284,7 @@ a {
 
 .panel-head h3 {
   margin: 0;
-  font-size: 10.5px;
+  font-size: 12.5px;
   font-weight: 600;
   letter-spacing: 0.09em;
   text-transform: uppercase;
@@ -1301,14 +1301,14 @@ a {
 
 .panel-note {
   margin: 0;
-  font-size: 12px;
+  font-size: 14px;
   line-height: 1.6;
   color: var(--muted);
 }
 
 /* Prose (markdown output) */
 .prose {
-  font-size: 12.5px;
+  font-size: 14.5px;
   line-height: 1.68;
   color: #bdbdbd;
   overflow-wrap: anywhere;
@@ -1331,7 +1331,7 @@ a {
 .prose h3,
 .prose h4 {
   margin: 13px 0 6px;
-  font-size: 12.5px;
+  font-size: 14.5px;
   font-weight: 600;
   color: var(--white);
   letter-spacing: 0;
@@ -1406,7 +1406,7 @@ a {
   border: 1px solid #1d1d1d;
   border-radius: 8px;
   background: #090909;
-  font-size: 11.5px;
+  font-size: 13.5px;
   line-height: 1.55;
   color: #adadad;
 }
@@ -1448,7 +1448,7 @@ a {
 
 .report-top p {
   margin: 6px 0 0;
-  font-size: 12px;
+  font-size: 14px;
   line-height: 1.6;
   color: var(--muted);
   max-width: 520px;
@@ -1465,7 +1465,7 @@ a {
   align-items: center;
   gap: 8px;
   margin: 22px 0 10px;
-  font-size: 13.5px;
+  font-size: 15.5px;
   font-weight: 560;
   letter-spacing: -0.01em;
   color: var(--white);
@@ -1481,7 +1481,7 @@ a {
   border: 1px solid #2a2a2a;
   background: #0c0c0c;
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 12px;
   color: var(--text-2);
   flex-shrink: 0;
 }
@@ -1497,7 +1497,7 @@ a {
   width: 100%;
   min-width: 620px;
   border-collapse: collapse;
-  font-size: 11.5px;
+  font-size: 13.5px;
 }
 
 .tablewrap th {
@@ -1505,7 +1505,7 @@ a {
   padding: 9px 10px;
   border-bottom: 1px solid #222;
   background: rgba(255, 255, 255, 0.025);
-  font-size: 9.5px;
+  font-size: 11.5px;
   font-weight: 600;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -1531,7 +1531,7 @@ a {
   border: 1px solid #2f2f2f;
   border-radius: 999px;
   background: #0e0e0e;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 500;
   color: #d6d6d6;
   white-space: nowrap;
@@ -1545,7 +1545,7 @@ a {
 
 .doc-id {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 12px;
   color: #6a6a6a;
 }
 
@@ -1558,7 +1558,7 @@ a {
   align-items: center;
   gap: 3px;
   color: var(--white);
-  font-size: 11px;
+  font-size: 13px;
   text-decoration: none;
   white-space: nowrap;
 }
@@ -1572,14 +1572,14 @@ a {
   margin: 20px 0 0;
   padding-top: 14px;
   border-top: 1px solid #181818;
-  font-size: 11px;
+  font-size: 13px;
   line-height: 1.6;
   color: var(--dim);
 }
 
 .metrics {
   margin-top: 14px;
-  font-size: 11.5px;
+  font-size: 13.5px;
   color: var(--muted);
 }
 
@@ -1605,7 +1605,7 @@ a {
   border-radius: 10px;
   background: #080808;
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 12.5px;
   line-height: 1.55;
   color: #9a9a9a;
 }
@@ -1613,7 +1613,7 @@ a {
 .metric-foot {
   margin: 8px 0 0;
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 12px;
   color: var(--dim);
 }
 
@@ -1641,7 +1641,7 @@ a {
 
 .empty h2 {
   margin: 12px 0 6px;
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 560;
   color: var(--text);
 }
@@ -1649,7 +1649,7 @@ a {
 .empty p {
   margin: 0 auto;
   max-width: 440px;
-  font-size: 12px;
+  font-size: 14px;
   line-height: 1.65;
   color: var(--muted);
 }
@@ -1659,7 +1659,7 @@ footer {
   padding-top: 16px;
   border-top: 1px solid #161616;
   text-align: center;
-  font-size: 10.5px;
+  font-size: 12.5px;
   line-height: 1.6;
   color: #5a5a5a;
 }
@@ -1681,7 +1681,7 @@ footer {
 }
 
 .small {
-  font-size: 11.5px;
+  font-size: 13.5px;
 }
 
 /* ------------------------------------------------------------
@@ -1751,11 +1751,11 @@ footer {
   }
 
   .hero h1 {
-    font-size: 1.75rem;
+    font-size: 1.875rem;
   }
 
   .tagline {
-    font-size: 12.5px;
+    font-size: 14.5px;
   }
 
   .grid2 {
@@ -1785,12 +1785,12 @@ footer {
   }
 
   .lane-label {
-    font-size: 8.5px;
+    font-size: 10.5px;
     padding: 1px 3px;
   }
 
   .bubble {
-    font-size: 9px;
+    font-size: 11px;
   }
 
   .loading-grid {

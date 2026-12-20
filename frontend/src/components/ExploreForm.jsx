@@ -13,9 +13,18 @@ export default function ExploreForm({
 }) {
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef(null);
+  const formRef = useRef(null);
   const len = idea.trim().length;
 
   useEffect(() => () => clearTimeout(copyTimer.current), []);
+
+  const handleKeyDown = (e) => {
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.shiftKey) {
+      if (e.nativeEvent.isComposing) return;
+      e.preventDefault();
+      if (!busy && !disabled) formRef.current?.requestSubmit();
+    }
+  };
 
   const copyShare = async () => {
     try {
@@ -31,7 +40,7 @@ export default function ExploreForm({
   };
 
   return (
-    <form className="explore" onSubmit={onSubmit} aria-busy={!!busy}>
+    <form className="explore" ref={formRef} onSubmit={onSubmit} aria-busy={!!busy}>
       <div className="explore-head">
         <label className="field-label" htmlFor="idea">
           <Lightbulb size={14} />
@@ -46,6 +55,8 @@ export default function ExploreForm({
         rows={3}
         value={idea}
         onChange={(e) => setIdea(e.target.value)}
+        onKeyDown={handleKeyDown}
+        aria-keyshortcuts="Control+Enter Meta+Enter"
         placeholder="e.g. A wearable patch that measures sweat conductivity and warns when hydration drops…"
       />
       <div className="explore-row">
@@ -58,7 +69,12 @@ export default function ExploreForm({
           <span className="toggle-track" aria-hidden="true" />
           <span>AI query expansion</span>
         </label>
-        <button className="btn-primary" type="submit" disabled={!!busy || disabled}>
+        <button
+          className="btn-primary"
+          type="submit"
+          disabled={!!busy || disabled}
+          title="Explore (Ctrl/⌘ + Enter)"
+        >
           {busy ? <Loader2 size={14} className="spin" /> : <Search size={14} />}
           Explore
         </button>
