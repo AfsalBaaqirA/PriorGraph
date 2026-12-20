@@ -29,6 +29,7 @@ class RouteResult:
             "patent_candidate_count": self.validated.patent_candidate_count,
             "warnings": list(self.validated.warnings),
             "slice_fallback": self.slice_fallback,
+            "counts": self.bundle.counts if self.bundle else None,
         }
 
 
