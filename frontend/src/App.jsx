@@ -295,6 +295,7 @@ export default function App() {
           {!searching && hasSearched && results.length > 0 && (
             <div className="results">
               <TimelineSection
+                key={runToken || "results"}
                 results={results}
                 selected={selected}
                 onSelect={setSelected}

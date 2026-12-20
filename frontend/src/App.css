@@ -1005,65 +1005,223 @@ a {
   white-space: nowrap;
 }
 
-.legend .dot {
+.legend .dot,
+.lane-heading .dot {
   width: 8px;
   height: 8px;
   border-radius: 50%;
   display: inline-block;
+  flex-shrink: 0;
 }
 
-.legend .dot.patent {
+.legend .dot.patent,
+.lane-heading .dot.patent {
   background: var(--white);
 }
 
-.legend .dot.paper {
+.legend .dot.paper,
+.lane-heading .dot.paper {
   background: transparent;
   border: 1.5px solid #9a9a9a;
 }
 
-/* Timeline plot */
-.timeline-wrap {
+/* Timeline controls */
+.timeline-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 20px;
   margin-top: 16px;
-  padding: 0 6px;
+  padding-top: 14px;
+  border-top: 1px solid #171717;
+}
+
+.zoom-control,
+.pan-control {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  color: var(--muted);
+}
+
+.zoom-control {
+  flex: 1 1 280px;
+}
+
+.pan-control {
+  flex: 1 1 220px;
+}
+
+.zoom-control > svg {
+  color: #6a6a6a;
+  flex-shrink: 0;
+}
+
+.control-label {
+  font-size: 12.5px;
+  color: #777777;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.timeline-controls input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: 1;
+  min-width: 80px;
+  width: 100%;
+  height: 18px;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+  --fill: 0%;
+}
+
+.timeline-controls input[type="range"]::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    #e8e8e8 0 var(--fill),
+    #292929 var(--fill) 100%
+  );
+}
+
+.timeline-controls input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  margin-top: -4.5px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--white);
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.08);
+}
+
+.timeline-controls input[type="range"]::-moz-range-track {
+  height: 3px;
+  border-radius: 999px;
+  background: #292929;
+}
+
+.timeline-controls input[type="range"]::-moz-range-progress {
+  height: 3px;
+  border-radius: 999px;
+  background: #e8e8e8;
+}
+
+.timeline-controls input[type="range"]::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--white);
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.08);
+}
+
+.timeline-controls input[type="range"]:focus-visible {
+  outline: none;
+}
+
+.timeline-controls input[type="range"]:focus-visible::-webkit-slider-thumb {
+  box-shadow:
+    0 0 0 2px #000,
+    0 0 0 4px #fff;
+}
+
+.zoom-value {
+  display: inline-block;
+  min-width: 38px;
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: #a3a3a3;
+}
+
+.zoom-reset {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid #262626;
+  border-radius: 7px;
+  background: transparent;
+  color: #a3a3a3;
+  font-size: 12px;
+  white-space: nowrap;
+  transition: color 0.15s ease, border-color 0.15s ease;
+}
+
+.zoom-reset:hover {
+  color: var(--white);
+  border-color: var(--line-3);
+}
+
+/* Timeline plot: axis in the middle, patents above, papers below */
+.timeline-wrap {
+  margin-top: 14px;
 }
 
 .timeline {
   position: relative;
-  height: 182px;
-  margin: 0 18px;
-  border-bottom: 1px solid #1c1c1c;
-  background:
-    linear-gradient(transparent 49.6%, #141414 49.6%, #141414 50.4%, transparent 50.4%);
+  height: 212px;
+  margin: 0 4px;
 }
 
-.timeline::before {
-  content: "";
+.timeline-viewport {
   position: absolute;
   inset: 0;
-  background-image: linear-gradient(90deg, #131313 1px, transparent 1px);
-  background-size: 12.5% 100%;
-  opacity: 0.55;
-  pointer-events: none;
+  overflow: hidden;
 }
 
-.lane-label {
+.lane-heading {
   position: absolute;
-  left: 4px;
-  transform: translateY(-50%);
-  z-index: 1;
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: #000;
+  left: 0;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: #080808;
   font-size: 11.5px;
   font-weight: 600;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.09em;
+  line-height: 1;
   text-transform: uppercase;
-  color: #6f6f6f;
+  color: #8f8f8f;
   pointer-events: none;
 }
 
-.lane-label.paper {
-  color: #8a8a8a;
+.lane-heading.patent {
+  top: 0;
+}
+
+.lane-heading.paper {
+  bottom: 0;
+}
+
+.gridline {
+  position: absolute;
+  top: 20px;
+  bottom: 20px;
+  width: 1px;
+  background: rgba(255, 255, 255, 0.045);
+  pointer-events: none;
+}
+
+.axis-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 1px;
+  background: #343434;
+  pointer-events: none;
 }
 
 .bubble {
@@ -1115,38 +1273,26 @@ a {
   z-index: 70 !important;
 }
 
-.axis {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -20px;
-  height: 16px;
-  pointer-events: none;
-}
-
 .tick {
   position: absolute;
-  top: 0;
-  transform: translateX(-50%);
-  font-size: 11.5px;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 2;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #070707;
+  font-size: 11px;
   font-family: var(--font-mono);
-  color: #606060;
+  color: #8a8a8a;
   white-space: nowrap;
-}
-
-.tick:first-child {
-  transform: translateX(-20%);
-}
-
-.tick:last-child {
-  transform: translateX(-80%);
+  pointer-events: none;
 }
 
 .doc-picker {
   display: flex;
   align-items: center;
   gap: 10px;
-  margin-top: 30px;
+  margin-top: 16px;
   padding-top: 12px;
   border-top: 1px solid #171717;
   font-size: 13px;
@@ -1776,21 +1922,37 @@ footer {
   }
 
   .timeline {
-    height: 150px;
-    margin: 0 10px;
+    height: 190px;
+    margin: 0;
   }
 
   .timeline-wrap {
-    padding: 0;
+    margin-top: 12px;
   }
 
-  .lane-label {
+  .timeline-controls {
+    gap: 10px 14px;
+    margin-top: 12px;
+    padding-top: 12px;
+  }
+
+  .zoom-control,
+  .pan-control {
+    flex-basis: 100%;
+  }
+
+  .lane-heading {
+    font-size: 11px;
+    padding: 2px 5px;
+  }
+
+  .tick {
     font-size: 10.5px;
-    padding: 1px 3px;
+    padding: 1px 4px;
   }
 
   .bubble {
-    font-size: 11px;
+    font-size: 11.5px;
   }
 
   .loading-grid {
