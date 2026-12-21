@@ -52,62 +52,6 @@ python -m pytest tests -q
 $env:TEST_DATABASE_URL="postgresql://..."; python -m pytest tests/test_db_postgres.py -q
 ```
 
-## Free deployment (Vercel frontend + HF Space backend + HF bucket + Postgres)
-
-The backend needs Python + PyTorch + a writable data directory, so it runs in a
-Hugging Face **Docker Space** (CPU Basic is free), while the React frontend is
-served by Vercel. Data lives in a Hugging Face **Storage Bucket** and the database
-in a free hosted **Postgres** (e.g. [Neon](https://neon.tech)), so nothing is lost
-when the Space restarts.
-
-### 1. Publish the base corpus to an HF Storage Bucket
-
-From your local machine (needs the base data under `data/` and an `HF_TOKEN` with
-write access):
-
-```powershell
-python scripts/publish_base.py --bucket <user>/priorgraph-data
-```
-
-This creates the private bucket if needed and uploads `processed/patents.parquet`,
-`index/patents.*` and a `base_manifest.json` (sizes + SHA-256). Generated slices are
-added later by the backend itself under `slices/<slice_id>/` in the same bucket.
-
-### 2. Create a free Postgres database
-
-Create a Neon (or Supabase) project, copy the connection string, and set
-`DATABASE_URL=postgresql://...` on the backend. Without `DATABASE_URL` the app keeps
-using local SQLite (`data/app.db`).
-
-### 3. Deploy the backend Space
-
-Follow [`deploy/hf-space/README.md`](deploy/hf-space/README.md). In short: create a
-Docker Space (CPU Basic, free), push the repo with the Space `README.md` metadata,
-and set the secrets `HF_DATA_BUCKET`, `HF_TOKEN`, `DATABASE_URL`,
-`ALLOWED_ORIGINS`, `OPENROUTER_API_KEY`, `FAST_CHAIN`, `STRONG_CHAIN`.
-
-Persistence options:
-
-- **API sync**: keep `HF_DATA_BUCKET=<user>/priorgraph-data` set. At startup the
-  backend pulls the base files if the local disk is empty; completed slices are
-  uploaded in the background and fetched on a cache miss before rebuilding.
-- **Volume mount**: attach the bucket at `/home/user/app/data` in the Space settings
-  and leave `HF_DATA_BUCKET` unset. The app reads/writes the bucket directly.
-
-Only on-demand HUPD year tarballs are ephemeral (re-downloaded when a new slice
-needs them).
-
-### 4. Deploy the frontend on Vercel
-
-Import the GitHub repo in Vercel:
-
-- **Root Directory:** `frontend`
-- **Framework:** Vite (`npm run build`, output `dist`)
-- **Environment variable:** `VITE_API_BASE=https://<user>-<space>.hf.space`
-
-Add your Vercel domain to `ALLOWED_ORIGINS` on the Space (and optionally
-`ALLOWED_ORIGIN_REGEX=https://.*\.vercel\.app` for preview deployments). Local dev
-needs no env: Vite proxies `/api` and `/health` to `http://localhost:8000`.
 
 ## Learn more
 
