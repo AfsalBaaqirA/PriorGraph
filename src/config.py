@@ -7,6 +7,28 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _data_root() -> Path:
+    """Local data directory: ``DATA_DIR`` wins, then /tmp on Vercel, then ./data.
+
+    Vercel Functions have a read-only project filesystem with only /tmp
+    writable (500 MB, ephemeral), so deployed instances must keep all runtime
+    data (pulled base corpus, model caches) under /tmp.
+    """
+    env_dir = os.environ.get("DATA_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir)
+    if os.environ.get("VERCEL"):
+        return Path("/tmp/priorgraph-data")
+    return ROOT / "data"
+
+
+DATA_ROOT = _data_root()
+
+if os.environ.get("VERCEL"):
+    # Model downloads must also land in writable /tmp, not the read-only bundle.
+    os.environ.setdefault("HF_HOME", "/tmp/hf-cache")
+
+
 def norm_cpc(s: str) -> str:
     """Normalise a CPC label/prefix: uppercase, no spaces, no slashes.
 
@@ -61,14 +83,14 @@ class Cfg:
     use_live_lookup: bool = False
     use_llm_second_pass: bool = False
 
-    # --- Paths (all inside the project; data/ is git-ignored) ---
-    raw_dir: Path = ROOT / "data" / "raw" / "hf"
-    processed_dir: Path = ROOT / "data" / "processed"
-    index_dir: Path = ROOT / "data" / "index"
-    db_path: Path = ROOT / "data" / "app.db"
-    meta_feather: Path = ROOT / "data" / "raw" / "hf" / "hupd_metadata_2022-02-22.feather"
-    patents_parquet: Path = ROOT / "data" / "processed" / "patents.parquet"
-    slices_dir: Path = ROOT / "data" / "slices"
+    # --- Paths (under DATA_ROOT; local ./data is git-ignored) ---
+    raw_dir: Path = DATA_ROOT / "raw" / "hf"
+    processed_dir: Path = DATA_ROOT / "processed"
+    index_dir: Path = DATA_ROOT / "index"
+    db_path: Path = DATA_ROOT / "app.db"
+    meta_feather: Path = DATA_ROOT / "raw" / "hf" / "hupd_metadata_2022-02-22.feather"
+    patents_parquet: Path = DATA_ROOT / "processed" / "patents.parquet"
+    slices_dir: Path = DATA_ROOT / "slices"
 
     @property
     def cpc_prefixes_norm(self) -> tuple[str, ...]:

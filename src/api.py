@@ -97,6 +97,31 @@ def _background_build() -> None:
         log.exception("background corpus/index build failed")
 
 
+def ensure_data_ready() -> bool:
+    """Pull the base corpus from the HF bucket when missing (synchronous).
+
+    Serverless hosts (Vercel) may freeze/kill the startup background thread
+    between requests, so readiness is also enforced inline: the first
+    /api/status poll or retriever load downloads + verifies the base files
+    (18 MB) inside the request instead of relying on that thread.
+    """
+    if data_ready():
+        _build_state.update(ready=True, error=None)
+        return True
+    try:
+        from src.data.hub import ensure_base_data
+        ensure_base_data(CFG)
+    except Exception as exc:  # surfaced via /api/status
+        _build_state.update(building=False, ready=False,
+                            error=f"{type(exc).__name__}: {exc}")
+        log.warning("base data download failed: %s", exc)
+        return False
+    ready = data_ready()
+    _build_state.update(ready=ready,
+                        error=None if ready else _build_state.get("error"))
+    return ready
+
+
 @app.on_event("startup")
 def _startup() -> None:
     load_env_file()
@@ -111,6 +136,7 @@ def get_retriever():
     if _retriever is None:
         with _retriever_lock:
             if _retriever is None:
+                ensure_data_ready()
                 from src.agents.retriever import Retriever
                 _retriever = Retriever()
     return _retriever
@@ -179,12 +205,31 @@ class ReportRequest(BaseModel):
 @app.get("/health")
 @app.get("/api/health")
 def health():
-    return {"ok": True, "data_ready": data_ready()}
+    database: bool | None = None
+    if os.environ.get("DATABASE_URL"):
+        conn = None
+        try:
+            conn = connect_db()
+            conn.execute("SELECT 1")
+            database = True
+        except Exception as exc:
+            database = False
+            log.warning("database check failed: %s", exc)
+        finally:
+            if conn is not None:
+                conn.close()
+    return {"ok": database is not False, "data_ready": data_ready(),
+            "database": database}
 
 
 @app.get("/api/status")
 def status():
-    return {"ready": data_ready() or _build_state["ready"],
+    ready = data_ready() or _build_state["ready"]
+    if not ready and not _build_state["building"]:
+        # No background build is running (e.g. a fresh serverless instance):
+        # pull the base corpus from the bucket now, inside this request.
+        ready = ensure_data_ready()
+    return {"ready": ready,
             "building": _build_state["building"], "error": _build_state["error"]}
 
 
