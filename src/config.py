@@ -78,7 +78,6 @@ class Cfg:
     # probe queries: relevant docs mostly > -1, off-slice tops at -2.3..-8.4).
     # Below this, results are hidden instead of forcing a top-15. Tune with eval.
     rerank_min_score: float = -1.0
-    faiss_index: str = "flat"        # flat | hnsw | ivf (scaling, §16)
     bm25_backend: str = "rank_bm25"  # rank_bm25 | bm25s | fts5 (scaling, §16)
     use_live_lookup: bool = False
     use_llm_second_pass: bool = False

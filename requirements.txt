@@ -1,12 +1,11 @@
-# Install CPU-only torch first for a light Windows install:
-#   pip install torch --index-url https://download.pytorch.org/whl/cpu
 huggingface_hub>=2.0
 pandas>=2.2
 pyarrow>=16
 pydantic>=2.8,<3
 rank-bm25==0.2.2
-faiss-cpu>=1.8
-sentence-transformers>=3
+# Embeddings + reranking via ONNX (fastembed: bge-small-en-v1.5 + MiniLM
+# cross-encoder). No PyTorch / FAISS — dense search is NumPy cosine.
+fastembed>=0.4
 # LLM/UI stack: OpenAI SDK is used as a generic OpenAI-compatible client
 # (OpenRouter free models by default via base_url; stronger models later).
 openai>=1.40

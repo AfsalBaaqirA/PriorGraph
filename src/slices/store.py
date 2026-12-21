@@ -3,7 +3,7 @@
 Layout per slice under data/slices/<slice_id>/:
   slice_spec.json   manifest.json
   patents.parquet / papers.parquet        (unified schema, per source_type present)
-  index/<stem>.faiss|.bm25.pkl|.doc_ids.npy (stem = patents/papers)
+  index/<stem>.vectors.npy|.bm25.pkl|.doc_ids.npy (stem = patents/papers)
 """
 import hashlib
 import json
@@ -268,7 +268,7 @@ class SliceStore:
         blocks = {}
         for st, stem in (("patent", "patents"), ("paper", "papers")):
             parquet = bundle.parquet_for(st)
-            faiss_path = bundle.index_dir / f"{stem}.faiss"
-            if parquet.exists() and faiss_path.exists():
+            vectors_path = bundle.index_dir / f"{stem}.vectors.npy"
+            if parquet.exists() and vectors_path.exists():
                 blocks[st] = load_block(self.cfg, st, parquet, bundle.index_dir, stem)
         return retriever_from_blocks(blocks, self.cfg, embedder=embedder)

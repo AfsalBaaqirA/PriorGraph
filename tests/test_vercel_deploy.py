@@ -1,5 +1,4 @@
-"""Vercel backend deployment config + serverless data-root behaviour."""
-import json
+"""Vercel container deployment config + data-root behaviour."""
 from pathlib import Path
 
 from src.config import DATA_ROOT, CFG, _data_root
@@ -7,23 +6,15 @@ from src.config import DATA_ROOT, CFG, _data_root
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_vercel_entrypoint_configured():
-    pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert 'entrypoint = "src.api:app"' in pyproject
-    # Fallback shim at a Vercel default entrypoint location.
-    shim = (ROOT / "main.py").read_text(encoding="utf-8")
-    assert "from src.api import app" in shim
-
-
-def test_vercel_json_limits_and_env():
-    cfg = json.loads((ROOT / "vercel.json").read_text(encoding="utf-8"))
-    fn = cfg["functions"]["src/api.py"]
-    assert fn["maxDuration"] == 300
-    assert "frontend/**" in fn["excludeFiles"]
-    env = cfg["env"]
-    assert env["VERCEL_SUPPORT_LARGE_FUNCTIONS"] == "1"
-    assert env["DATA_DIR"].startswith("/tmp/")
-    assert env["HF_HOME"].startswith("/tmp/")
+def test_container_deployment_config():
+    dockerfile = (ROOT / "Dockerfile.vercel").read_text(encoding="utf-8")
+    assert "${PORT:-80}" in dockerfile
+    assert "fastembed" in dockerfile.lower()
+    assert "install torch" not in dockerfile.lower()
+    assert "download.pytorch.org" not in dockerfile.lower()
+    # Old Python-function deployment configs were removed.
+    for stale in ("pyproject.toml", "vercel.json", "main.py", "Dockerfile"):
+        assert not (ROOT / stale).exists(), stale
 
 
 def test_data_root_env_precedence(monkeypatch):

@@ -71,7 +71,7 @@ _slice_retrievers: dict[str, object] = {}
 
 
 def _index_files() -> list[Path]:
-    return [CFG.index_dir / f"patents.{ext}" for ext in ("faiss", "bm25.pkl", "doc_ids.npy")]
+    return [CFG.index_dir / f"patents.{ext}" for ext in ("vectors.npy", "bm25.pkl", "doc_ids.npy")]
 
 
 def data_ready() -> bool:

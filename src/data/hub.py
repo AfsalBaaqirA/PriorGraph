@@ -5,7 +5,7 @@ local ``data/`` layout using the Hub's S3-like, mutable bucket API — no git
 commits, so new slices can be appended as users explore new ideas:
 
     processed/patents.parquet
-    index/patents.faiss | patents.bm25.pkl | patents.doc_ids.npy
+    index/patents.vectors.npy | patents.bm25.pkl | patents.doc_ids.npy
     base_manifest.json
     slices/<slice_id>/...          (slice_spec.json, manifest.json, parquet, index/)
 
@@ -45,11 +45,11 @@ log = logging.getLogger(__name__)
 BASE_MANIFEST = "base_manifest.json"
 BASE_FILES = (
     "processed/patents.parquet",
-    "index/patents.faiss",
+    "index/patents.vectors.npy",
     "index/patents.bm25.pkl",
     "index/patents.doc_ids.npy",
 )
-_INDEX_FILES = ("patents.faiss", "patents.bm25.pkl", "patents.doc_ids.npy")
+_INDEX_FILES = ("patents.vectors.npy", "patents.bm25.pkl", "patents.doc_ids.npy")
 _base_lock = threading.Lock()
 
 

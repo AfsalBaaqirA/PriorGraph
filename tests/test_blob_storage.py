@@ -143,7 +143,7 @@ def _write_base(cfg: Cfg) -> None:
     cfg.processed_dir.mkdir(parents=True, exist_ok=True)
     cfg.index_dir.mkdir(parents=True, exist_ok=True)
     cfg.patents_parquet.write_bytes(b"parquet-bytes")
-    (cfg.index_dir / "patents.faiss").write_bytes(b"faiss")
+    (cfg.index_dir / "patents.vectors.npy").write_bytes(b"vectors")
     (cfg.index_dir / "patents.bm25.pkl").write_bytes(b"bm25")
     (cfg.index_dir / "patents.doc_ids.npy").write_bytes(b"ids")
 
@@ -161,7 +161,7 @@ def test_ensure_base_data_from_blob(blob_backend, tmp_path):
     target = _cfg(tmp_path / "target")
     assert ensure_base_data(target) is True
     assert target.patents_parquet.read_bytes() == b"parquet-bytes"
-    assert (target.index_dir / "patents.faiss").read_bytes() == b"faiss"
+    assert (target.index_dir / "patents.vectors.npy").read_bytes() == b"vectors"
 
 
 def test_ensure_base_data_blob_missing_file(blob_backend, tmp_path):
@@ -195,7 +195,7 @@ def _make_slice(root: Path, slice_id: str, status: str = "complete") -> Path:
     (d / "index").mkdir(parents=True, exist_ok=True)
     (d / "manifest.json").write_text(json.dumps({"slice_id": slice_id, "status": status}))
     (d / "patents.parquet").write_bytes(b"slice-parquet")
-    (d / "index" / "patents.faiss").write_bytes(b"slice-faiss")
+    (d / "index" / "patents.vectors.npy").write_bytes(b"slice-vectors")
     (d / "slice_spec.json").write_text("{}")
     return d
 

@@ -1,8 +1,0 @@
-# Vercel Python runtime configuration.
-# Dependencies are installed from requirements.txt (repo root); this file only
-# tells Vercel where the FastAPI app lives (src/api.py is not a default
-# entrypoint location, hence [tool.vercel].entrypoint).
-# See https://vercel.com/docs/frameworks/backend/fastapi#exporting-the-fastapi-application
-
-[tool.vercel]
-entrypoint = "src.api:app"

@@ -1,4 +1,4 @@
-"""Hybrid retriever: BM25 + dense (FAISS) -> RRF fusion (architecture.md §7).
+"""Hybrid retriever: BM25 + dense (NumPy cosine) -> RRF fusion (architecture.md §7).
 
 The global block is the HUPD patent corpus. Idea-driven slices (src/slices/)
 reuse the same block machinery with per-slice Parquet/index directories via
@@ -18,16 +18,15 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-import faiss
 import numpy as np
 import pandas as pd
 from rank_bm25 import BM25Okapi
-from sentence_transformers import CrossEncoder, SentenceTransformer
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from src.agents.embeddings import FastEmbedReranker, FastEmbedder, load_embedder, load_reranker  # noqa: E402
 from src.config import CFG, Cfg          # noqa: E402
 from src.schemas import Candidate, Idea  # noqa: E402
 
@@ -84,25 +83,19 @@ def _candidate_text(c: Candidate) -> str:
     return " ".join(p for p in (f"{c.title}.", c.abstract, c.first_claim) if p.strip())
 
 
-def load_embedder(cfg: Cfg = CFG) -> SentenceTransformer:
-    model = SentenceTransformer(cfg.embed_model, device="cpu")
-    model.max_seq_length = cfg.max_seq_length
-    return model
-
-
 def _index_paths(cfg: Cfg, stem: str, index_dir: Path | None = None) -> dict[str, Path]:
     base = Path(index_dir) if index_dir else cfg.index_dir
     return {
-        "faiss": base / f"{stem}.faiss",
+        "vectors": base / f"{stem}.vectors.npy",
         "bm25": base / f"{stem}.bm25.pkl",
         "doc_ids": base / f"{stem}.doc_ids.npy",
     }
 
 
 def build_index(parquet: Path, source_type: str, cfg: Cfg = CFG,
-                embedder: SentenceTransformer | None = None,
+                embedder: FastEmbedder | None = None,
                 index_dir: Path | None = None, stem: str | None = None) -> dict:
-    """Build one BM25+FAISS pair. Returns its manifest entry.
+    """Build one BM25+vectors pair. Returns its manifest entry.
 
     Defaults preserve the global layout; slices pass ``index_dir``/``stem``.
     """
@@ -115,17 +108,12 @@ def build_index(parquet: Path, source_type: str, cfg: Cfg = CFG,
     bm25 = BM25Okapi([tokenize(t) for t in texts])
 
     model = embedder or load_embedder(cfg)
-    vectors = model.encode(
-        texts, batch_size=32, normalize_embeddings=True,
-        show_progress_bar=True, convert_to_numpy=True,
-    ).astype("float32")
-    vectors = np.ascontiguousarray(vectors)
-    index = faiss.IndexFlatIP(vectors.shape[1])  # cosine on unit vectors
-    index.add(vectors)
+    vectors = np.ascontiguousarray(
+        model.encode(texts, batch_size=32).astype("float32"))
 
     index_dir.mkdir(parents=True, exist_ok=True)
     paths = _index_paths(cfg, stem, index_dir)
-    faiss.write_index(index, str(paths["faiss"]))
+    np.save(paths["vectors"], vectors)  # dense search: cosine via matmul on unit vectors
     with open(paths["bm25"], "wb") as f:
         pickle.dump(bm25, f, protocol=4)
     np.save(paths["doc_ids"], np.array(doc_ids))
@@ -175,7 +163,7 @@ def build_all(cfg: Cfg = CFG, only: str | None = None) -> Path:
         "slice_max_papers": cfg.slice_max_papers,
         "embed_model": cfg.embed_model,
         "max_seq_length": cfg.max_seq_length,
-        "faiss_index": cfg.faiss_index,
+        "dense_backend": "numpy-cosine",
         "bm25_backend": cfg.bm25_backend,
         "k_rrf": cfg.k_rrf,
         "n_per_list": cfg.n_per_list,
@@ -207,15 +195,16 @@ class _Block:
         self.doc_ids = [str(x) for x in np.load(paths["doc_ids"], allow_pickle=False).tolist()]
         with open(paths["bm25"], "rb") as f:
             self.bm25 = pickle.load(f)
-        self.faiss = faiss.read_index(str(paths["faiss"]))
-        if not (len(self.doc_ids) == self.faiss.ntotal == len(self.df)):
+        self.vectors = np.ascontiguousarray(
+            np.load(paths["vectors"], allow_pickle=False).astype("float32"))
+        if not (len(self.doc_ids) == len(self.vectors) == len(self.df)):
             raise RuntimeError(
                 f"{stem} index misaligned (doc_ids={len(self.doc_ids)}, "
-                f"faiss={self.faiss.ntotal}, parquet={len(self.df)}); rebuild indexes")
+                f"vectors={len(self.vectors)}, parquet={len(self.df)}); rebuild indexes")
 
 
 def retriever_from_blocks(blocks: dict[str, _Block], cfg: Cfg = CFG,
-                          embedder: SentenceTransformer | None = None) -> "Retriever":
+                          embedder: FastEmbedder | None = None) -> "Retriever":
     """Build a Retriever over pre-loaded blocks (used for idea-driven slices)."""
     obj = object.__new__(Retriever)
     obj.cfg = cfg
@@ -236,7 +225,7 @@ class Retriever:
     def __init__(self, cfg: Cfg = CFG):
         self.cfg = cfg
         self.model = load_embedder(cfg)
-        self._reranker: CrossEncoder | None = None  # loaded lazily on first rerank()
+        self._reranker: FastEmbedReranker | None = None  # loaded lazily on first rerank()
         self.blocks: dict[str, _Block] = {}
         for source_type, (stem, parquet) in SOURCES.items():
             paths = _index_paths(cfg, stem)
@@ -260,10 +249,14 @@ class Retriever:
     def dense(self, source_type: str, query: str, k: int) -> list[str]:
         block = self.blocks[source_type]
         vec = self.model.encode(
-            [self.cfg.embed_query_prefix + query], normalize_embeddings=True,
-            convert_to_numpy=True).astype("float32")
-        _scores, idx = block.faiss.search(np.ascontiguousarray(vec), k)
-        return [block.doc_ids[i] for i in idx[0] if i >= 0]
+            [self.cfg.embed_query_prefix + query]).astype("float32")[0]
+        scores = block.vectors @ vec  # cosine on unit vectors
+        kk = min(k, len(scores))
+        if kk <= 0:
+            return []
+        top_idx = np.argpartition(-scores, kk - 1)[:kk]
+        top_idx = top_idx[np.argsort(-scores[top_idx])]
+        return [block.doc_ids[i] for i in top_idx]
 
     def fuse(self, source_type: str, queries: list[str],
              top: int | None = None) -> list[Candidate]:
@@ -292,13 +285,9 @@ class Retriever:
             ))
         return out
 
-    def _load_reranker(self) -> CrossEncoder:
+    def _load_reranker(self) -> FastEmbedReranker:
         if self._reranker is None:
-            self._reranker = CrossEncoder(self.cfg.rerank_model, device="cpu")
-            if hasattr(self._reranker, "max_seq_length"):
-                self._reranker.max_seq_length = self.cfg.max_seq_length
-            elif hasattr(self._reranker, "max_length"):
-                self._reranker.max_length = self.cfg.max_seq_length
+            self._reranker = load_reranker(self.cfg)
         return self._reranker
 
     def rerank(self, summary: str, candidates: list[Candidate],

@@ -1,0 +1,52 @@
+# syntax=docker/dockerfile:1
+#
+# Vercel Container deployment: one image serves the FastAPI backend AND the
+# built React frontend (same origin — no CORS / VITE_API_BASE needed).
+# Persistent state stays external: Supabase Postgres (DATABASE_URL) and
+# Vercel Blob / HF bucket files (parquets, tarballs, slices), pulled into
+# DATA_DIR at runtime. The container filesystem is ephemeral.
+
+# ---- Frontend build ---------------------------------------------------------
+FROM node:22-slim AS web
+WORKDIR /web
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
+COPY frontend/ ./
+ARG VITE_API_BASE=""
+ENV VITE_API_BASE=$VITE_API_BASE
+RUN npm run build
+
+# ---- Backend (+ served frontend) -------------------------------------------
+FROM python:3.12-slim
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1
+WORKDIR /app
+
+# Slim runtime deps only: fastembed (ONNX) embeddings/reranking, no torch.
+COPY requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt
+
+RUN useradd -m -u 1000 user
+ENV HOME=/home/user \
+    PATH=/home/user/.local/bin:$PATH \
+    HF_HOME=/home/user/.cache/huggingface \
+    FASTEMBED_CACHE_PATH=/home/user/.cache/fastembed \
+    DATA_DIR=/home/user/app/data
+WORKDIR /home/user/app
+
+COPY --chown=user src ./src
+COPY --from=web --chown=user /web/dist ./frontend/dist
+
+USER user
+
+# Pre-cache both ONNX models so cold starts never download weights.
+RUN python -c "from fastembed import TextEmbedding; \
+ from fastembed.rerank.cross_encoder import TextCrossEncoder; \
+ list(TextEmbedding('BAAI/bge-small-en-v1.5', cache_dir='/home/user/.cache/fastembed').embed(['warmup'])); \
+ list(TextCrossEncoder('Xenova/ms-marco-MiniLM-L-6-v2', cache_dir='/home/user/.cache/fastembed').rerank('warmup', ['warmup document']))" \
+ && mkdir -p data/slices data/processed data/index data/raw/hf
+
+EXPOSE 80
+# Vercel Container runtime routes to $PORT (default 80 there).
+CMD ["sh", "-c", "uvicorn src.api:app --host 0.0.0.0 --port ${PORT:-80}"]
