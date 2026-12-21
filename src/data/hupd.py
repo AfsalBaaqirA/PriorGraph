@@ -57,13 +57,33 @@ def iso_date(raw: str) -> str:
     return f"{raw[:4]}-{raw[4:6]}-{raw[6:8]}" if len(raw) == 8 and raw.isdigit() else raw
 
 
+FEATHER_NAME = "hupd_metadata_2022-02-22.feather"
+
+
+def _ensure_remote_raw(rel: str) -> Path | None:
+    """Fetch a raw file from configured remote storage (Blob/HF), else None."""
+    try:
+        from src.data.hub import ensure_raw_file
+
+        return ensure_raw_file(rel, CFG)
+    except Exception:
+        return None
+
+
 def ensure_feather(feather: Path | None = None) -> Path:
-    """Return the metadata feather path, downloading it once if missing."""
+    """Return the metadata feather path, downloading it once if missing.
+
+    Prefers our own remote storage copy (Vercel Blob / HF bucket, published by
+    scripts/publish_base.py); falls back to the official HUPD repo.
+    """
     feather = Path(feather) if feather else CFG.meta_feather
     if feather.exists():
         return feather
+    remote = _ensure_remote_raw(f"raw/hf/{FEATHER_NAME}")
+    if remote is not None:
+        return remote
     return Path(hf_hub_download(
-        REPO_ID, "hupd_metadata_2022-02-22.feather", repo_type="dataset",
+        REPO_ID, FEATHER_NAME, repo_type="dataset",
         local_dir=str(CFG.raw_dir), token=hf_token()))
 
 
@@ -114,10 +134,19 @@ def wanted_ids() -> tuple[set[str], int]:
 
 
 def download_year_tars(years=None) -> list[Path]:
+    """Year tarballs: local cache -> remote storage (Blob/HF) -> official repo."""
     if years is None:
         years = range(CFG.year_range[0], CFG.year_range[1] + 1)
+    cached = cached_year_tars()
     paths = []
     for year in years:
+        if year in cached:
+            paths.append(cached[year])
+            continue
+        remote = _ensure_remote_raw(f"raw/hf/data/{year}.tar.gz")
+        if remote is not None:
+            paths.append(remote)
+            continue
         path = hf_hub_download(
             REPO_ID, f"data/{year}.tar.gz", repo_type="dataset",
             local_dir=str(CFG.raw_dir), token=hf_token())

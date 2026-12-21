@@ -16,3 +16,5 @@ rapidfuzz>=3.9
 pytest>=8
 # Hosted Postgres (Neon/Supabase) when DATABASE_URL is set; SQLite otherwise.
 psycopg[binary]>=3.2
+# Vercel Blob storage backend (parquets, tarballs, slices) when configured.
+vercel-blob>=0.5

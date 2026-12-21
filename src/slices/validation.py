@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from src.config import CFG, Cfg
+from src.data.hub import bucket_raw_years
 from src.data.hupd import cached_year_tars, count_candidates
 from src.schemas import SliceSpec
 
@@ -90,11 +91,13 @@ def validate_slice_spec(raw: SliceSpec, cfg: Cfg = CFG, feather: Path | None = N
         if lo > hi:
             warnings.append(f"no HUPD overlap for years {spec.year_min}-{spec.year_max}")
         else:
-            cached = sorted(y for y in cached_year_tars() if lo <= y <= hi)
-            if cached:
-                patent_years = (cached[0], cached[-1]) if len(cached) > 1 else (cached[0], cached[0])
-                if len(cached) == 1 and cached[0] != lo or len(cached) == 1 and cached[0] != hi:
-                    warnings.append(f"patent years limited to cached HUPD tarball(s): {cached}")
+            available = sorted(
+                {y for y in cached_year_tars() if lo <= y <= hi}
+                | {y for y in bucket_raw_years() if lo <= y <= hi})
+            if available:
+                patent_years = (available[0], available[-1]) if len(available) > 1 else (available[0], available[0])
+                if len(available) == 1 and available[0] != lo or len(available) == 1 and available[0] != hi:
+                    warnings.append(f"patent years limited to available HUPD tarball(s): {available}")
             else:
                 patent_years = (hi, hi)
                 warnings.append(f"patent years limited to latest HUPD year in range: {hi} (one tarball)")

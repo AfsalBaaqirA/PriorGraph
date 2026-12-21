@@ -44,6 +44,7 @@ def test_slice_spec_normalizes():
 def test_validation_counts_and_clamps(tmp_path, monkeypatch):
     import src.slices.validation as val
     monkeypatch.setattr(val, "cached_year_tars", lambda: {2017: tmp_path / "2017.tar.gz"})
+    monkeypatch.setattr(val, "bucket_raw_years", lambda: set())
     feather = _fake_feather(tmp_path)
     raw = SliceSpec(keywords=["MRI"], cpc_prefixes=["A61B5"], arxiv_categories=["cs.CV", "bogus.cat"],
                     year_min=2013, year_max=2024, max_patents=15000, max_papers=9000)
