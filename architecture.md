@@ -1,98 +1,92 @@
-# PriorGraph — Prior-Art Explorer: Architecture
+# PriorGraph — Prior-Art Explorer: Architecture (as built)
 
-**Status:** design document. The system described here is the target design; nothing is
-implemented yet, and every quantitative claim marked *(measure)* must be produced by running
-the evaluation harness, never guessed. Provider limits, model names, and dataset terms
-change over time — verify them at build time.
+**Status:** living document describing the *current* implementation (Vercel
+Container deployment, commit `d80d28a` era). It records both the design and the
+alternatives that were tried or evaluated along the way (§13 decision log), so
+the reasoning isn't lost. Claims marked *(measure)* must come from running the
+code/evaluation, never be guessed. Provider limits, model catalogues, and
+dataset terms change over time — verify at build time.
 
 ---
 
 ## 1. What this program is
 
-You type an invention idea in plain language. PriorGraph finds patents and research papers
-that overlap with it, compares them **feature by feature**, surfaces related work you could
-build on, and points out which of your features nothing in the corpus covers. It is a
-**prior-art exploration tool, not a legal patentability or novelty opinion**, and that
-disclaimer appears on every report it produces.
+You type an invention idea in plain language. PriorGraph finds patents and
+research papers that overlap with it, compares them **feature by feature**,
+surfaces related work you could build on, and points out which of your features
+nothing in the corpus covers. It is a **prior-art exploration tool, not a legal
+patentability or novelty opinion**, and that disclaimer appears on every report.
 
-### 1.1 Scope
+### 1.1 Scope (current)
 
-- **One technology slice** (one CPC-defined patent area and the matching paper area),
-  chosen before building (§6.1). Corpus size is a configuration setting; the initial
-  default is ~5,000 patent applications and ~5,000 paper abstracts, and both can grow
-  (§16).
-- **Local-first and free to run:** local embeddings and indexes, local SQLite, free-tier
-  LLM APIs used through a caching provider-fallback layer (§10).
-- **One-page Streamlit UI**, no accounts, no database server, no deployment assumptions.
-- **Plain Python orchestration.** No LangChain/LlamaIndex — the pipeline is a handful of
-  explicit functions so every stage is inspectable from the UI's debug panel.
+- **Base corpus:** one locked technology slice (medical-imaging patents, 2017,
+  ~5,000 applications; §5.1) used as the always-available fallback.
+- **Idea-driven slices:** for each new idea the system generates and validates a
+  `SliceSpec`, fetches matching HUPD patents + arXiv papers, builds a small
+  per-idea index, and caches it in remote storage for reuse (§5.2). This is the
+  main search corpus for anything outside the base slice.
+- **Free-tier friendly:** local embeddings/reranking (ONNX), LLM calls through
+  env-configured provider chains (typically OpenRouter `:free` models).
+- **Deployed:** one Vercel Container project serves the React frontend and the
+  FastAPI backend from the same origin (§11). No user accounts; ideas are stored
+  only as hashes (§10).
 
 ### 1.2 Non-goals
 
-- Not legal advice and not a complete prior-art search: findings mean “nothing found
-  *in this corpus*”, never “this is novel”.
-- Patent coverage is bounded by the chosen sources (§6.2–6.5); fields such as
-  non-US and very recent filings are invisible unless the optional Google Patents slice
-  is added.
-- No claim charts, citation/family analysis, multilingual search, or scanned-document
-  ingestion. Those are future extensions, out of scope for this design.
+- Not legal advice and not a complete prior-art search: findings mean “nothing
+  found *in this corpus*”, never “this is novel”.
+- Patent coverage is US HUPD filings only (2004–2018 tarballs exist; the base
+  corpus is 2017). Non-US and very recent filings are invisible.
+- No claim charts, citation/family analysis, multilingual search, or
+  scanned-document ingestion.
 
 ### 1.3 Design principles
 
-1. **Retrieval first, LLM second.** The LLM only ever reads documents the retriever
-   returned. It never “remembers” prior art, so its knowledge cutoff cannot invent
-   citations.
-2. **Every coverage claim needs a verbatim quote.** A programmatic check must find the
-   judge's quote character-for-character (after normalisation) in the source text;
-   otherwise the label is downgraded to `not_supported` (§11). This is the trust core
-   of the system.
-3. **Cache every LLM/API call** in SQLite keyed by a hash of model + prompt. Repeat
-   queries are free, free-tier quotas are respected, and evaluation runs are repeatable.
-4. **Strict JSON everywhere.** LLM outputs are validated with Pydantic schemas, retried
-   once with the validation error, then the next provider is tried (§10).
-5. **Small fast model for parsing/judging, stronger model only for the final prose.**
-   Most calls are cheap; the expensive tier writes two short sections.
-6. **Code builds the evidence table; the LLM only explains it.** Report section 1 is
-   assembled by deterministic code from critic-verified labels, so unverified quotes
-   cannot enter the report even if the writer model misbehaves (§8.5).
+1. **Retrieval first, LLM second.** The LLM only ever reads documents the
+   retriever returned. It never “remembers” prior art, so its knowledge cutoff
+   cannot invent citations.
+2. **The LLM never supplies documents.** Slice specs from the LLM are validated
+   and clamped by deterministic code; adapters fetch the actual records
+   (§5.2).
+3. **Every coverage claim needs a verbatim quote.** A programmatic check must
+   find the judge's quote character-for-character (after normalisation) in the
+   source text; otherwise the label is downgraded to `not_supported` (§8).
+4. **Cache every LLM/API call.** Repeat queries are free, free-tier quotas are
+   respected, and results are reproducible (§9, §10).
+5. **Small fast model for parsing/judging/summaries, stronger model only for
+   the final report prose.** Most calls are cheap; the expensive tier writes
+   two short sections.
+6. **Code builds the evidence table; the LLM only explains it.** Report
+   section 1 is assembled by deterministic code from critic-verified labels, so
+   unverified quotes cannot enter the report even if the writer misbehaves.
 
 ---
 
 ## 2. End-to-end walkthrough
 
-One query, stage by stage. (Example idea and document text are illustrative, invented
-for this document — not real corpus records.)
+> **User input:** “A wearable patch that measures sweat conductivity during
+> exercise, estimates dehydration, and buzzes when the wearer should drink water.”
 
-> **User input:** “A wearable patch that measures sweat conductivity during exercise,
-> estimates dehydration, and buzzes when the wearer should drink water.”
-
-1. **Parse.** The parser (§8.1) returns an `Idea`: a short title/summary plus atomic
-   features — `f1` adhesive skin patch with conductivity electrodes; `f2` sweat
-   conductivity sensing; `f3` hydration-level estimation; `f4` threshold-based haptic
-   alert — and 6–10 search queries in plain, synonym, and patent-style wording
-   (“electrolyte concentration sensing wearable”, “a system comprising … configured to
-   …”, …).
-2. **Retrieve.** Every query runs against both indexes (patents, papers) through both
-   BM25 and dense embeddings. Reciprocal Rank Fusion merges the ~12–20 ranked lists per
-   source type into a top 30, then a cross-encoder reranker reorders to top 10 per
-   source type (§7).
-3. **Judge.** For each of the top results (default: top 5 patents + top 5 papers), the
-   judge (§8.3) labels *each feature* `covered`, `partial`, or `not_covered`, and for
-   covered/partial must supply a verbatim quote with the field it came from.
-4. **Verify.** The critic (§11) normalises quote and source text and checks substring
-   containment. Suppose a judge claimed `covered` for `f4` quoting “…vibrotactile
-   alert when thresholds are exceeded…”, but that exact wording is absent from the
-   document: the label becomes `not_supported`, the failed quote is logged, and it can
-   never appear in the report.
-5. **Write.** Code computes the open-space feature list (features with no verified
-   coverage anywhere) and builds section 1's table from verified rows only. The strong
-   model writes sections 2 (related work) and 3 (open space) from verified evidence
-   exclusively, then code appends the disclaimer (§8.5).
-6. **Persist.** The full run — parsed idea, candidates, judgements, critic checks,
-   report, metrics — is stored in SQLite (§12) for debugging and evaluation.
-
-The UI shows progress through these stages and lets you expand any result to see its
-per-feature labels *before and after* the critic, rejected quotes struck through.
+1. **Parse.** The parser (§7.1) returns an `Idea`: short title/summary, atomic
+   features, and several search queries (plain, synonym, patent-style).
+2. **Slice routing.** The slice generator proposes a `SliceSpec` (keywords, CPC
+   prefixes, arXiv categories, year window, budgets); validation clamps it to
+   config caps and intersects patent years with actually-available HUPD
+   tarballs (§5.2). If a ready slice matches (locally or in Blob), it is reused;
+   otherwise a build starts in the background and this request falls back to
+   the base corpus + live arXiv results.
+3. **Retrieve.** Queries run through BM25 and dense embeddings on the slice (or
+   base) indexes; RRF fuses the lists, a cross-encoder reranks, and a relevance
+   gate (`rerank_min_score = -1.0`) hides off-corpus results instead of forcing
+   a top-15 (§6).
+4. **Timeline (light path).** The UI shows patents/papers on a timeline. Clicking
+   a result calls `/api/summary` (global per-document summary cache) and
+   `/api/relevance` (per idea-hash + document, quote-verified; §7.4).
+5. **Report (full path).** `/api/report` runs parse → retrieve → judge → critic
+   → writer (§7.3); the critic downgrades any claim whose quote isn't verbatim.
+6. **Persist.** The explore run is stored keyed by a random `run_token` with only
+   the idea *hash* (never the text) and an expiry, enabling `?run=` share links
+   (§10).
 
 ---
 
@@ -100,734 +94,543 @@ per-feature labels *before and after* the critic, rejected quotes struck through
 
 ```mermaid
 flowchart LR
-    U["Streamlit UI<br/>app.py"] -->|idea text| ORCH["Orchestrator<br/>src/orchestrator.py"]
-    ORCH --> PARSER["Idea parser<br/>agents/parser.py"]
-    ORCH --> RET
-    ORCH --> JUDGE["Overlap judge<br/>agents/judge.py"]
+    U["Browser (React SPA)"] -->|same origin| API["FastAPI<br/>src/api.py"]
+    API --> ORCH["Orchestrator<br/>src/orchestrator.py"]
+    API --> ROUTER["Slice router<br/>src/slices/router.py"]
+    ROUTER --> GEN["Slice generator + validation<br/>agents/slice_generator.py, slices/validation.py"]
+    ROUTER --> ADAPT["Adapters<br/>sources/hupd.py, sources/arxiv.py"]
+    API --> RET["Retriever<br/>agents/retriever.py"]
+    RET --> EMB["fastembed ONNX<br/>agents/embeddings.py"]
+    ORCH --> PARSER["Parser<br/>agents/parser.py"]
+    ORCH --> JUDGE["Judge<br/>agents/judge.py"]
     ORCH --> CRITIC["Critic<br/>agents/critic.py"]
-    ORCH --> WRITER["Report writer<br/>agents/writer.py"]
-    subgraph RET["Retriever (agents/retriever.py)"]
-        direction TB
-        BM25["BM25<br/>rank_bm25"]
-        DENSE["Dense<br/>bge-small + FAISS"]
-        RRF["RRF fusion k=60<br/>top 30 per source type"]
-        RR["Cross-encoder reranker<br/>top 10 per source type"]
-        LIVE["Live lookup, optional<br/>arXiv / Semantic Scholar"]
-        BM25 --> RRF
-        DENSE --> RRF
-        RRF --> RR
-        LIVE -.-> RR
-    end
-    CORPUS[("Parquet corpus<br/>patents + papers")] --> BM25
-    CORPUS --> DENSE
+    ORCH --> WRITER["Writer<br/>agents/writer.py"]
     subgraph LLMLAYER["src/llm.py"]
-        LLM["llm() wrapper<br/>fast / strong tiers<br/>provider fallback + cache"]
-        PROV["Gemini · Groq<br/>OpenRouter free · Mistral"]
+        LLM["llm() wrapper<br/>fast / strong tiers, provider fallback + cache"]
+        PROV["OpenAI-compatible SDK<br/>OpenRouter / Gemini / Groq / Mistral (env chains)"]
         LLM --> PROV
     end
     PARSER --> LLM
     JUDGE --> LLM
-    CRITIC -. borderline only .-> LLM
     WRITER --> LLM
-    DB[("SQLite<br/>LLM/API cache<br/>+ stored runs")]
+    GEN --> LLM
+    DB[("Supabase Postgres<br/>or local SQLite<br/>src/db.py")]
     LLM <--> DB
-    LIVE <--> DB
-    ORCH --> DB
-    ORCH -->|report| U
+    API <--> DB
+    FILES[("Vercel Blob (primary)<br/>or HF Storage Bucket<br/>src/data/hub.py, blobstore.py")]
+    API --> FILES
+    ROUTER --> FILES
+    ADAPT -->|feather + tarballs| FILES
 ```
-
-The pipeline is a linear orchestrator — parse → retrieve → judge → verify → write —
-with each stage independently toggleable for evaluation ablations (§13) and wrapped so
-a failure degrades to a partial result instead of an exception in the UI (§14).
 
 ---
 
-## 4. Target repository layout
+## 4. Repository layout (current)
 
 ```
 PriorGraph/
-├── README.md                 # what it is, setup, how to run
-├── architecture.md           # this document
-├── app.py                    # Streamlit UI (one page)
+├── README.md                  # run + deploy instructions
+├── architecture.md            # this document
+├── Dockerfile.vercel          # production container (Vercel Container runtime)
+├── frontend/                  # React + Vite SPA (served by the container)
 ├── src/
-│   ├── config.py             # slice choice + all knobs (§5)
-│   ├── schemas.py            # Pydantic contracts between stages (§9)
-│   ├── llm.py                # provider wrapper, fallback, SQLite cache (§10)
-│   ├── orchestrator.py       # run(): the five-stage pipeline (§8.6)
-│   ├── data/
-│   │   ├── hupd.py           # HUPD patent slice builder (§6.2)
-│   │   ├── arxiv.py          # arXiv (+ OpenAlex/S2 top-up) slice builder (§6.3–6.4)
-│   │   └── bigquery.py       # optional Google Patents slice (§6.5)
-│   └── agents/
-│       ├── parser.py         # idea -> features + queries (§8.1)
-│       ├── retriever.py      # BM25/FAISS/RRF/reranker + index build (§7, §8.2)
-│       ├── judge.py          # per-feature overlap labels + quotes (§8.3)
-│       ├── critic.py         # verbatim verification (§11)
-│       └── writer.py         # three-section report (§8.5)
-├── eval/
-│   ├── queries.jsonl         # hand-written test ideas + gold patent ids (§13)
-│   ├── run_eval.py           # retrieval + grounding evaluation (§13)
-│   └── results.md            # script-generated result tables
-├── tests/                    # pytest unit tests (§17)
-├── data/                     # git-ignored: processed/*.parquet, index/*, app.db
-├── requirements.txt
-├── .env.example              # variable names only; real keys stay local (§15)
-└── .gitignore
+│   ├── api.py                 # FastAPI app: endpoints, CORS, static mount
+│   ├── config.py              # frozen Cfg: slice, knobs, DATA_ROOT logic
+│   ├── schemas.py             # Pydantic contracts between stages
+│   ├── llm.py                 # provider chains, caching, summary/relevance
+│   ├── db.py                  # dual SQLite/Postgres persistence (§10)
+│   ├── orchestrator.py        # full report pipeline (§7.3)
+│   ├── agents/
+│   │   ├── parser.py          # idea -> features + queries
+│   │   ├── slice_generator.py # idea -> SliceSpec proposal (+ fallback)
+│   │   ├── embeddings.py      # fastembed embedder/reranker adapters
+│   │   ├── retriever.py       # BM25 + NumPy dense + RRF + rerank (§6)
+│   │   ├── judge.py           # per-feature overlap labels + quotes
+│   │   ├── critic.py          # verbatim verification (§8)
+│   │   └── writer.py          # three-section report
+│   ├── slices/                # validation, store, router (§5.2)
+│   ├── sources/               # adapters: base.py, hupd.py, arxiv.py
+│   └── data/
+│       ├── hupd.py            # HUPD feather/tarball download + builder
+│       ├── hub.py             # remote-storage dispatch (§5.5)
+│       └── blobstore.py       # Vercel Blob client (vercel-blob SDK)
+├── scripts/publish_base.py    # upload base corpus (+raw data) to Blob/HF
+├── deploy/vercel-container/   # deployment notes
+├── notebooks/                 # 01_hupd_metadata_check.ipynb (slice counts),
+│                              # kaggle_arxiv_build.py (bulk-arXiv experiment)
+├── tests/                     # pytest suite (§12)
+├── data/                      # git-ignored local/runtime data (DATA_ROOT)
+└── requirements.txt
 ```
 
-`data/` (corpus files, indexes, database) and `archive/` are git-ignored: the corpus is
-rebuildable from the data scripts, and archived design iterations stay local.
+`data/` and `archive/` are git-ignored: corpora are rebuildable/re-downloadable
+from remote storage or the builders.
 
 ---
 
-## 5. Configuration and secrets
+## 5. Data layer
 
-All behaviour is driven by one frozen dataclass (`src/config.py`) plus environment
-variables for credentials. Nothing about the chosen slice is hard-coded in logic.
+### 5.1 Base corpus (locked slice)
 
-| Setting | Initial default | Meaning |
-|---|---|---|
-| `slice_name` | *(chosen per §6.1)* | Human-readable technology area |
-| `cpc_prefixes` | *(the slice's codes)* | Patent CPC prefixes defining the slice |
-| `year_range` | *(slice years)* | Filing-year window for patents |
-| `paper_categories`, `paper_keywords` | *(matching area)* | arXiv categories **and** keyword filter (§6.3) |
-| `max_patents`, `max_papers` | `5,000` each | Corpus caps; raise freely (§16) |
-| `sample_seed` | `42` | Fixed seed when down-sampling an oversized slice |
-| `force_include_ids` | `()` | IDs (eval gold patents) that down-sampling must never drop |
-| `corpus_version` | `v1` | Stamped into the index manifest on every rebuild (§6.7) |
-| `k_rrf`, `n_per_list` | `60`, `50` | RRF constant and per-list depth (§7.4) |
-| `n_fused_per_type` | `30` | Fusion survivors per source type |
-| `n_rerank_per_type` | `10` | Reranker output per source type (shown in UI) |
-| `n_judge_per_type` | `5` | How many of those actually get judged (§8.3) |
-| `fuzzy_borderline` | `85` | rapidfuzz score that triggers the critic's optional second pass (§11) |
-| `min_quote_chars` | `20` | Minimum normalised quote length |
-| `max_seq_length` | `256` | Embedder/reranker truncation (§7.2) |
-| `faiss_index`, `bm25_backend` | `flat`, `rank_bm25` | Scaling switches (§16) |
-| `use_live_lookup`, `use_llm_second_pass` | `False`, `False` | Optional features, off by default (§7.5, §11) |
-| `db_path` | `data/app.db` | SQLite cache + runs (§12) |
+The original design (§6.1 of the first version of this document) chose **one**
+technology slice up front: candidate areas were counted against HUPD's metadata
+feather (`notebooks/01_hupd_metadata_check.ipynb`) and **medical imaging**
+(CPC `A61B6, A61B5, G01R33, G06T7, G06T11`, filing year **2017**, cap 5,000
+patents) was locked into `Cfg` (`slice_name="medical imaging"`,
+`corpus_version="v1-medical-2017"`).
 
-Environment (`.env`, never committed; `.env.example` lists names only):
-`FAST_CHAIN`, `STRONG_CHAIN`, `GEMINI_API_KEY`, `GROQ_API_KEY`,
-`OPENROUTER_API_KEY`, `MISTRAL_API_KEY`, and optional `SEMANTIC_SCHOLAR_API_KEY`,
-`OPENALEX_API_KEY`, `GOOGLE_CLOUD_PROJECT`, `LOG_LEVEL`. A provider with no key is
-skipped; with **no keys at all** the app runs in retrieval-only mode (no parsing
-expansion, no judging — raw-text search only).
+Builder (`src/data/hupd.py`): downloads the metadata feather and yearly
+tarballs from `HUPD/hupd` (or our remote-storage copies first, §5.5),
+**stream-filters** tarballs by application number (never extracts wholesale),
+keeps title/abstract/**first claim only** (regex extraction from the single
+claims string, test-covered), splits CPC labels, normalises whitespace
+(load-bearing for verbatim quotes), and writes `data/processed/patents.parquet`.
+Licence discipline: dataset card and metadata disagree on terms; treat the
+stricter non-commercial share-alike reading as governing and do not re-host raw
+tarballs publicly (§11).
 
----
+The base corpus is a *fallback*, not the product: it guarantees the timeline
+works instantly for medical-imaging-adjacent ideas and while a slice builds.
 
-## 6. Data layer
+### 5.2 Idea-driven slices (added after the locked-corpus limitation hurt)
 
-### 6.1 Choosing the technology slice
+A locked corpus fails any idea outside its slice. The slice system makes the
+corpus follow the idea, under strict deterministic control:
 
-The slice is the first decision; CPC prefixes, paper filters, and eval gold patents all
-follow from it. Candidate areas (verify exact CPC meanings in the CPC browser, and
-*count what is actually present* — CPC is revised over time and HUPD labels reflect its
-snapshot):
+1. **Propose** (`agents/slice_generator.py`): an LLM (fast tier) proposes a
+   `SliceSpec`; on any failure a deterministic fallback spec is built from the
+   idea's keywords. The LLM output is *data*, never documents.
+2. **Validate** (`slices/validation.py`): arXiv categories filtered to an
+   allowlist; budgets clamped to `slice_max_patents=5_000` /
+   `slice_max_papers=2_000`; patent years intersected with HUPD coverage and
+   with tarballs actually available (**local ∪ remote-storage years**, cached
+   listing); candidate counts computed from the metadata feather. All
+   adjustments become warnings on the `ValidatedSlice`.
+3. **Fetch** (`src/sources/`): adapters behind a common interface —
+   `HupdAdapter` selects application numbers from the feather (main-CPC prefix,
+   else title keywords) and streams matching records from year tarballs;
+   `ArxivAdapter` pages the arXiv Atom API politely (≥3 s between requests,
+   ≤3 pages × 100). Records are deduped and normalised to the unified schema.
+4. **Build & store** (`slices/store.py`): writes per-source parquet + indexes
+   (BM25 pickle, `*.vectors.npy`, `*.doc_ids.npy`) under
+   `data/slices/<slice_id>/`, with `manifest.json` written **last** so a
+   half-built slice never looks ready. `slice_id` is a slug + hash of the
+   spec's *core* fields (keywords, CPC prefixes, categories, years, countries
+   — budgets/name excluded), so equivalent ideas converge on the same slice.
+5. **Route** (`slices/router.py`): ready local slice → ready remote slice
+   (downloaded from Blob/HF) → background build (current request falls back to
+   base corpus + live arXiv, UI polls `/api/slices/{id}/status`). Completed
+   slices are uploaded to remote storage in the background.
 
-| Area | Example patent CPC | Example paper filter |
-|---|---|---|
-| Agriculture sensing | `A01B 79/` precision farming, `A01G 25/` irrigation, `G01N 33/24` soil analysis, `A01K 29/` livestock | keywords in `cs.CV`, `eess.SP`, `q-bio.QM` |
-| Battery tech | `H01M 10/` secondary cells, `H01M 4/` electrodes, `H02J 7/` charging, `G01R 31/36` state testing | `cond-mat.mtrl-sci`, `eess.SY` + battery keywords |
-| Medical imaging | `A61B 5/055` MRI, `A61B 6/` X-ray/CT, `G06T 7/0012`, `G16H 30/` image handling | `eess.IV`, `physics.med-ph`, `cs.CV` |
+### 5.3 Papers: bulk dump experiment vs API adapter
 
-Procedure: load HUPD's metadata table, count applications per CPC prefix per year,
-pick an area+years whose count fits the caps (widening to *any* label vs *main* label for
-recall), and write the result into `config.py`. Label strings are normalised
-(uppercase, spaces removed) before prefix matching on both sides.
+A Kaggle arXiv bulk-metadata builder exists (`notebooks/kaggle_arxiv_build.py/.ipynb`)
+from evaluating the “build one big papers corpus” approach. It was **not**
+adopted as the runtime path: a bulk corpus goes stale, costs disk/time to
+maintain, and still needs per-slice filtering. The shipped `ArxivAdapter` asks
+the live Atom API per slice — fresh, small, and etiquette-paced. OpenAlex /
+Semantic Scholar top-ups and a Google Patents BigQuery slice were evaluated in
+the original design and **not implemented** (config endpoints exist only).
 
-### 6.2 Patents (primary): HUPD
+### 5.4 Unified corpus schema
 
-- Source: `HUPD/hupd` on Hugging Face — US patent *applications* (not grants) with
-  title, abstract, claims, CPC labels, filing dates. Download yearly tarballs and the
-  metadata feather with `huggingface_hub`; the scripted `load_dataset` path is no
-  longer supported by current `datasets`, and the ~62 GB all-years archive is never
-  downloaded. Tarballs are **stream-filtered** (members matched by application number
-  against the slice list) — never extracted to disk wholesale.
-- Per application keep: `application_number`, `publication_number`, `title`,
-  `abstract`, *first claim only* (extracted from the single claims string by regex —
-  a heuristic, covered by tests, §17), `main_cpc_label`, `cpc_labels`, `filing_date`.
-  The full description is dropped (size, and indexes use title+abstract+claim 1).
-- Normalise whitespace everywhere (`" ".join(text.split())`): raw abstracts contain
-  hard line breaks that would corrupt verbatim-quote matching later. Drop rows whose
-  abstract is under 50 characters.
-- Licence discipline: the dataset card and metadata disagree on terms; treat the
-  stricter non-commercial share-alike reading as governing, cite the dataset, and do
-  not re-host the raw data (§15).
-
-### 6.3 Papers (primary): arXiv bulk metadata
-
-- Use the metadata **dump** (Kaggle `Cornell-University/arxiv` or a mirror), not the
-  rate-limited API, for the corpus.
-- Filter: category in `paper_categories` **and** at least one `paper_keywords` hit in
-  title/abstract. The keyword condition is essential — a category like `cs.CV` alone
-  admits thousands of off-area papers.
-- URL built as `https://arxiv.org/abs/{id}`; whitespace-normalised as above.
-
-### 6.4 Papers (top-up): OpenAlex / Semantic Scholar
-
-Only if arXiv yields too few in-area abstracts (plausible for journal-heavy areas):
-OpenAlex `/works?search=…&filter=has_abstract:true` (rebuild text from
-`abstract_inverted_index`: sort words by position), or Semantic Scholar bulk search.
-Dedupe across all paper sources by arXiv id → DOI → normalised title, in that order.
-
-### 6.5 Patents (optional add-on): Google Patents public data
-
-BigQuery table `patents-public-data.patents.publications`. One small, column-selective,
-dry-run-first query filtering by CPC `LIKE` prefix over the slice's codes, exporting
-title/abstract/date to Parquet. This adds post-HUPD and non-US filings; claims are
-skipped to keep scans small (these rows index on title+abstract only). Optional and
-dropped first if it fights back — HUPD + arXiv is sufficient to ship.
-
-### 6.6 Unified corpus schema
-
-Two Parquet files with identical columns — `data/processed/patents.parquet` and
-`papers.parquet`:
+Every source writes the same columns (base corpus and each slice):
 
 | Column | Notes |
 |---|---|
-| `doc_id` | Primary key: `hupd:<appno>`, `gp:<publication_number>`, `arxiv:<id>`, `oa:<W…>`, `s2:<paperId>` |
-| `source`, `source_type` | `hupd`/`google_patents`/`arxiv`/`openalex`/`s2`; `patent`/`paper` |
+| `doc_id` | Primary key, e.g. `hupd:<appno>`, `arxiv:<id>` |
+| `source`, `source_type` | `hupd`/`arxiv`; `patent`/`paper` |
 | `title`, `abstract` | Whitespace-normalised (load-bearing for the critic) |
 | `first_claim` | HUPD patents only; empty otherwise |
-| `date`, `labels`, `url`, `ext_id`, `licence` | ISO date; main CPC or categories; UI link; publication no./DOI; terms string shown in UI |
-| `index_text` | Patents: `title. abstract first_claim`; papers: `title. abstract` |
+| `date`, `labels`, `url`, `ext_id`, `licence` | ISO date; main CPC or categories; UI link; publication no./DOI; terms |
 
-Row order defines index row ids; `doc_ids.npy` files are saved beside each index (§7.1)
-and asserted against the Parquet on load.
+Index text is `title. abstract first_claim` (patents) / `title. abstract`
+(papers), rebuilt from fields at query time.
 
-### 6.7 Corpus versioning and the manifest
+### 5.5 Remote file storage (Blob primary, HF bucket fallback)
 
-Every index build writes `data/index/manifest.json`: corpus version, counts per
-source, CPC prefixes, year range, caps, embedding model + `max_seq_length`, index type
-and parameters, build timestamp, and a hash of the ordered doc ids. Rules:
+Container/serverless disks are ephemeral, so files live in object storage
+behind one dispatch layer (`src/data/hub.py`, backend chosen by
+`STORAGE_BACKEND`, else auto-detect: Vercel Blob credentials → HF bucket):
 
-- **Freeze before evaluating.** All reported numbers belong to one corpus version and
-  state its size (§13.4).
-- Eval gold IDs are always force-included when re-sampling or growing the corpus.
+```
+processed/patents.parquet
+index/patents.vectors.npy | patents.bm25.pkl | patents.doc_ids.npy
+base_manifest.json                     sizes + SHA-256 (verified on pull)
+raw/hf/hupd_metadata_2022-02-22.feather
+raw/hf/data/YYYY.tar.gz                HUPD year tarballs
+slices/<slice_id>/…                    generated slice parquet + indexes
+```
+
+- `scripts/publish_base.py` uploads the base corpus once (and, with
+  `--years`/`--all-tarballs`, the feather + tarballs). Large uploads use
+  multipart on Blob.
+- `ensure_base_data()` downloads + checksum-verifies the base files into a
+  staging dir, then atomically moves them into place — a partial download
+  never looks ready. On Vercel this runs synchronously inside the first
+  `/api/status`/retriever call (`ensure_data_ready()`), because background
+  threads can't be relied on serverless.
+- `ensure_raw_file()` fetches the feather/tarballs on demand (staging → size
+  check → atomic move); `bucket_raw_years()` caches the remote year listing
+  for 5 minutes so validation can prefer stored tarballs. Anything missing
+  falls back to the official `HUPD/hupd` Hub repo.
+- `SliceBucket` uploads completed slices (manifest last) and downloads on a
+  local miss before any rebuild.
+
+Why Blob over the HF bucket (both implemented): Blob consolidates hosting on
+Vercel with OIDC credentials injected per project and a first-party Python SDK;
+the HF bucket remains a working fallback (100 GB free private storage, mutable
+append without git commits — the reason a *bucket*, not a git-backed Dataset,
+was chosen for growing slices). Blob's Hobby allowance (1 GB) is currently the
+binding constraint for tarballs (§11).
 
 ---
 
-## 7. Indexing and retrieval
+## 6. Indexing and retrieval
 
-### 7.1 What is indexed, and why there is no chunking
+### 6.1 No chunking
 
-One index entry per document — **no chunking**:
+One index entry per document. Chunking would multiply index size and break
+quote provenance (a quote must map back to a whole document field for the
+critic). Cost: embedder-side truncation at the model's context limit — BM25
+still sees the full `index_text`, complementing dense retrieval.
 
-- Patents: title + abstract + first claim. Papers: title + abstract.
+### 6.2 Lexical: BM25
 
-Chunking would multiply index size and complicate quote provenance (a quote must map
-back to a whole document field for the critic). Documents here are short; the cost of
-no-chunking is truncation: the embedder caps input at `max_seq_length` tokens (default
-256; raising it keeps more of claim 1 at speed cost — *(measure)* a setting, §18).
+`BM25Okapi` (`rank_bm25`) over lowercase regex tokens
+`[a-z0-9]+(?:[-'][a-z0-9]+)*` with a small English stop-word list, no stemming.
 
-Two **separate index pairs** (patents, papers) guarantee “top-K per source type” is
-structural rather than a post-filter, and prevent patents from crowding papers out:
+### 6.3 Dense: fastembed (ONNX) + NumPy cosine — FAISS removed
 
-```
-data/index/patents.faiss  patents.bm25.pkl  patents.doc_ids.npy
-data/index/papers.faiss   papers.bm25.pkl   papers.doc_ids.npy
-```
+- Embedder: `BAAI/bge-small-en-v1.5` (384-dim) via **fastembed** (ONNX
+  Runtime), *not* `sentence-transformers`/PyTorch. Documents are encoded
+  normalised with no prefix; queries get the bge instruction prefix
+  (`embed_query_prefix`, applied in `dense()`).
+- Vectors are stored as plain `*.vectors.npy`; dense search is an exact NumPy
+  matmul (`vectors @ query`) over unit vectors — milliseconds at slice scale
+  (≤5,000 docs/block).
 
-### 7.2 Dense: embeddings + FAISS
+**Why FAISS was dropped:** the original implementation used
+`faiss.IndexFlatIP` + `sentence-transformers`, which dragged in PyTorch
+(~1 GB image, seconds of import/CPU per cold start, real RAM pressure at
+2 GB). At our block sizes exact matmul is equivalent and simpler; the test
+suite's wall time dropped from ~45 s to ~12 s after the switch. Revisit an ANN
+index only when a block's measured query latency demands it (§14).
 
-- Model `BAAI/bge-small-en-v1.5` (384-dim, MIT) via `sentence-transformers`, local CPU.
-  Documents encoded normalised, no prefix; for queries, the bge instruction prefix
-  (“Represent this sentence for searching relevant passages: ”) is a config-time
-  experiment decided by evaluation, not assumed.
-- `faiss.IndexFlatIP(384)` = exact cosine search over unit vectors; at the default
-  scale (≈5k vectors/index, ~15 MB total) this is milliseconds per query. Approximate
-  indexes enter only at larger scales (§16.2).
+### 6.4 Fusion (RRF) and reranking
 
-### 7.3 Lexical: BM25
+Every parser query runs through both retrievers. Per source type, ranked lists
+fuse with Reciprocal Rank Fusion (k=60; `n_per_list=50` per list → top
+`n_fused_per_type=30`). RRF is scale-free, so BM25's unbounded scores and
+cosine similarities merge without calibration. A cross-encoder reranker —
+`ms-marco-MiniLM-L-6-v2` via fastembed's ONNX `Xenova/…` weights (config name
+`cross-encoder/…` is mapped in `agents/embeddings.py`) — scores
+`(idea summary, index_text)` pairs.
 
-`BM25Okapi` (`rank_bm25`) over lowercase regex tokens `[a-z0-9]+(?:[-'][a-z0-9]+)*`
-with a small English stop-word list, no stemming initially (stemming is a listed
-ablation). BM25 sees the *full* `index_text` (no truncation), complementing the
-embedder's cap.
+Two product rules sit on top of the generic knobs (`n_rerank_per_type=10` in
+config is superseded at the API layer):
 
-### 7.4 Fusion (RRF) and reranking
+- The API asks the reranker for `TOP_PER_LANE=15` per lane.
+- **Relevance gate** (`rerank_min_score=-1.0`): candidates below the threshold
+  are hidden rather than force-filled. The threshold was calibrated on
+  in-slice vs off-slice probe queries (relevant docs mostly > −1; off-slice
+  tops at −2.3…−8.4, per the config comment). It needs re-checking after the
+  ONNX switch (§12) — scores of the same weights differ slightly by runtime.
 
-Every parser query (6–10) runs through both retrievers on both indexes. Per source
-type, ranked lists are fused with Reciprocal Rank Fusion:
+### 6.5 Live arXiv fallback
 
-```
-RRF(d) = Σ_r  1 / (k + rank_r(d))      k = 60, ranks start at 1
-```
-
-Top 50 per list feed fusion; **top 30 per source type** survive. RRF is scale-free
-(ranks, not scores), so BM25's unbounded scores and cosine similarities merge without
-calibration. A cross-encoder reranker (`ms-marco-MiniLM-L-6-v2` default candidate;
-`BAAI/bge-reranker-base` the stronger/slower alternative) then scores
-`(idea summary, index_text)` pairs — at most 30×2 per query — and keeps **top 10 per
-source type** for display. Only the top `n_judge_per_type` (default 5) of each are sent
-to the judge; the rest are shown as retrieved-but-not-judged, never implied checked.
-Models load once (`st.cache_resource` in the UI).
-
-### 7.5 Live lookup (optional, off by default)
-
-A sidebar toggle sends the top 2–3 parser queries to the arXiv API (respecting its
-~1 req/3 s limit) and/or Semantic Scholar; responses are cached in SQLite
-(`api_cache`, §12); live hits are embedded on the fly, merged into the paper pool
-before reranking, and badged `live` in the UI. **Evaluation never uses live lookup** —
-the local corpus is the reproducible ground truth.
+While a slice is building, `/api/explore` supplements the base corpus with one
+page of live arXiv API results (reranked with the same cross-encoder), so the
+timeline is never empty. This is a product fallback, not part of any
+(reproducible) evaluation.
 
 ---
 
-## 8. Pipeline components
+## 7. Pipeline components and API
 
-### 8.1 Parser (`src/agents/parser.py`)
+### 7.1 Parser (`agents/parser.py`)
 
-Turns free text into an `Idea` (§9): a ≤10-word title, 1–3 sentence summary (the
-reranker's query side), 3–6 **atomic** features (one technical element/step each), and
-6–10 queries spanning plain wording, synonyms, and patent-style wording. Optional
-`cpc_hints` are displayed/logged only (boosting by them is future work, §18). Fast
-tier, temperature 0, strict JSON; on validation failure one repair retry, then fallback
-to `raw_query()` — the raw text as a single query — with a UI banner. That fallback
-path doubles as the “no expansion” ablation arm (§13).
-Prompt rule: *use only what the user wrote; never add features.*
+Idea → `Idea`: ≤10-word title, 1–3 sentence summary (the reranker's query
+side), 3–6 **atomic** features, 6–10 queries spanning plain/synonym/
+patent-style wording. Fast tier, strict JSON; on validation failure one repair
+retry, then `raw_query()` fallback (raw text as a single query) with a UI
+banner. Prompt rule: *use only what the user wrote; never add features.*
 
-### 8.2 Retriever (`src/agents/retriever.py`)
+### 7.2 Slice generator + validation + router
 
-Loads both index pairs + models once, then:
+See §5.2. Key invariant: the LLM proposes a `SliceSpec`; deterministic code
+validates/clamps it (`ValidatedSlice` with warnings) and only registered
+adapters may fetch documents. Slice identity is
+`ValidatedSlice.core_dict()` — budgets and display name are excluded, so
+equivalent specs converge on one cached slice.
 
-```python
-def search(idea: Idea, live: bool = False) -> dict[str, list[Candidate]]:
-    """{'patent': top10, 'paper': top10} after RRF + rerank"""
-```
+### 7.3 Report pipeline: judge → critic → writer (`orchestrator.py`)
 
-Ablation switches: `mode ∈ {bm25, dense, hybrid, hybrid_rerank}` ×
-`expansion ∈ {True, False}` — every evaluation row in §13 is a setting of these.
-Index building (`python -m src.agents.retriever build`) encodes the Parquet corpus
-(batch-encoded, shard-checkpointed at scale, §16.3) and writes FAISS + BM25 + doc-id
-arrays + manifest together.
+- **Judge** (`agents/judge.py`): one fast-tier call per document (top
+  `n_judge_per_type=5` per source type) labels *each feature*
+  `covered`/`partial`/`not_covered`, with a verbatim quote + source field
+  required for covered/partial.
+- **Critic** (`agents/critic.py`): §8.
+- **Writer** (`agents/writer.py`): three sections — (1) feature table built
+  **by code** from critic-verified rows only; (2) related work and (3) open
+  space written by the **strong tier** from verified evidence exclusively,
+  with unknown `[doc_id]` citations stripped post-hoc. The legal disclaimer is
+  appended by code, always. Writer failure falls back to a deterministic
+  template for sections 2–3; section 1 is unaffected.
+- Each stage degrades to partial results with a banner instead of raising.
 
-### 8.3 Judge (`src/agents/judge.py`)
+### 7.4 API surface (`src/api.py`) — the light path vs the report path
 
-One structured fast-tier call per judged document covers **all features at once**.
-Per feature it returns `covered` (clearly described) / `partial` (similar or part of
-it) / `not_covered` (not described), and for covered/partial it **must** return an
-8–40 word `quote` copied exactly from title/abstract/first claim plus the source
-`field`; if it cannot find such a quote it must say `not_covered`. The prompt states
-explicitly that paraphrasing inside `quote` is forbidden — the critic exists because
-models do it anyway (§11), and §13 measures how often.
-
-Cost per user query: 1 parse + up to 10 judge calls (5+5) + 1 writer call ≈ 12 LLM
-calls, plus optional critic second passes (§11) — all cacheable (§10.3).
-
-### 8.4 Critic (`src/agents/critic.py`)
-
-See §11. Input `Idea + Candidate + OverlapJudgement`; output `CriticResult` with a
-final label per feature. Pure Python + rapidfuzz; LLM touched only in the optional
-borderline rescue.
-
-### 8.5 Writer (`src/agents/writer.py`)
-
-Produces exactly three sections, with a strict division of labour:
-
-1. **Possibly already patented or published** — a feature-by-feature table (feature,
-   document, label, quote, link) built **by code** from critic-verified
-   covered/partial rows. The LLM never sees or edits quotes, so this table cannot
-   contain an unverified claim.
-2. **Related work that could speed you up** — methods, tools, papers to build on,
-   written by the **strong tier** from verified evidence + retrieved titles/abstracts
-   only; any `[doc_id]` citation not present in the supplied material is removed by a
-   post-check.
-3. **Open space** — features with no verified coverage in any judged result. The
-   *list* is computed by code; the strong tier writes only the explanation. The
-   disclaimer (“exploration, not legal advice”) is appended by code, always.
-
-If the writer fails, sections 2–3 fall back to a deterministic template (top papers,
-open features); section 1 is unaffected because code built it.
-
-### 8.6 Orchestrator (`src/orchestrator.py`)
-
-```python
-def run(idea_text: str, *, expansion: bool = True, live: bool = False) -> Report:
-    idea = parse_idea(idea_text) if expansion else raw_query(idea_text)
-    top = retriever.search(idea, live=live)            # {'patent': [...], 'paper': [...]}
-    judged = [c for st in ("patent", "paper") for c in top[st][:CFG.n_judge_per_type]]
-    results = [(c, critic.verify(idea, c, judge(idea, c))) for c in judged]
-    report = write_report(idea, results)
-    store_run(...)                                      # SQLite runs table (§12)
-    return report
-```
-
-Each stage is wrapped: a stage failure yields a partial report (e.g. retrieval-only)
-with a banner, never a stack trace (§14).
-
-### 8.7 UI (`app.py`, Streamlit)
-
-One page: idea text box, example-idea dropdown (not from the eval set), Explore button,
-`st.status` progress (Parsing → Searching → Judging → Checking quotes → Writing), then
-the three sections — section 1 as a table with quote and link columns. Per-result
-expanders show every feature's label before/after the critic (failed quotes struck
-through as “not supported”). Sidebar: live lookup, LLM second pass, judged count, and
-a debug panel (queries, ranks, timings, models used, cache hits, corpus manifest).
-Footer: disclaimer + data sources with licences.
-
----
-
-## 9. Data contracts (Pydantic schemas)
-
-Stage boundaries are typed Pydantic v2 models (`src/schemas.py`); these bounds are
-enforced, not aspirational:
-
-| Model | Key fields / constraints |
+| Endpoint | Purpose |
 |---|---|
-| `Feature` | `id` (`f1`…), `text` (≥5 chars) — one atomic technical feature |
-| `Query` | `text` (≥3 chars), `style ∈ {plain, synonym, patent_style}` |
-| `Idea` (parser out) | `title`, `summary`, `features` (3–6), `queries` (6–10), optional `cpc_hints` |
-| `Candidate` | `doc_id`, `source`, `source_type ∈ {patent, paper}`, `title`, `abstract`, `first_claim`, `url`, `date`, `labels`, `live`, `rrf_score`, `rerank_score` |
-| `FeatureJudgement` | `feature_id`, `label ∈ {covered, partial, not_covered}`, `quote` (required unless not_covered), `field ∈ {title, abstract, first_claim}` |
-| `OverlapJudgement` | `doc_id` + one `FeatureJudgement` per feature, in order |
-| `QuoteCheck` / `CriticResult` | per-feature `original_label`, `final_label` (adds `not_supported`), `quote`, `status ∈ {ok, no_quote_needed, failed, rescued_by_llm}`, `fuzzy_score` |
-| `TableRow` | One verified section-1 row: feature, doc, partial/covered label, quote, URL |
-| `Report` | `possibly_patented_or_published` (rows), `related_work_markdown`, `open_space` (feature ids), `open_space_markdown`, `disclaimer`, `cited_doc_ids` |
+| `GET /health`, `/api/health` | Liveness + `data_ready` + DB `SELECT 1` check when Postgres is configured |
+| `GET /api/status` | Corpus readiness; synchronously pulls base data from Blob/HF on a fresh instance |
+| `POST /api/explore` | Parse + slice-route + hybrid retrieval → timeline results + shareable `run_token` |
+| `POST /api/summary` | Per-document summary; global cache by `(doc_id, prompt_version)`; 20/hour per-client generation cap |
+| `POST /api/relevance` | Why a document matters to *this* idea; cached by `(idea_hash, doc_id, prompt_version)`, quotes verified in code before display |
+| `POST /api/report` | Full judge/critic/writer pipeline (§7.3) |
+| `GET /api/runs/{token}` | Reload a shared run by token (expired runs are purged) |
+| `GET /api/slices/{id}/status` | Background slice-build status for polling |
+
+The timeline/light path is what the UI uses interactively; the report path is
+the heavier feature-by-feature analysis. Summaries/relevance use the fast tier
+with output budgets of 3,000 / 6,000 tokens (`src/llm.py`), escalated
+automatically on retry for reasoning models that eat budget on thinking tokens.
+
+### 7.5 Frontend (`frontend/`, React + Vite)
+
+Single-page timeline UI: patents above / papers below a centered axis, zoom +
+window pan, click a result for its summary and personal relevance, full report
+view, shareable `?run=` links. In production the container serves the built
+SPA from the same origin as the API (no CORS, no `VITE_API_BASE`). Locally,
+Vite proxies `/api` + `/health` to the backend on :8000. Model names are never
+shown in the UI (product rule, not a technical constraint).
 
 ---
 
-## 10. LLM layer (`src/llm.py`)
+## 8. The critic — verbatim trust layer
 
-### 10.1 The `llm()` wrapper
+The judge is an LLM: it will sometimes paraphrase, compress, or invent a quote.
+The critic is deterministic code that does not believe it.
 
-```python
-def llm(system: str, user: str, *, tier: Literal["fast", "strong"],
-        schema: type[BaseModel] | None = None, temperature: float = 0.0,
-        max_tokens: int = 1500) -> BaseModel | str:
-    """Per (provider, model) in the tier's chain:
-    cache lookup -> call -> extract/validate JSON -> one repair retry -> store.
-    Falls back to the next provider on 429 / error / invalid JSON."""
-```
+### 8.1 Normalisation and the substring rule
 
-- **Two tiers:** `fast` (small models) for parse/judge/second-pass; `strong` only for
-  the writer's prose. Temperature 0 throughout — these are extraction tasks.
-- Chains come from `.env`, e.g.
-  `FAST_CHAIN=groq:<small>,gemini:<flash-lite class>,openrouter:<model>:free,mistral:<small>`
-  and `STRONG_CHAIN=gemini:<stronger>,groq:<larger>,openrouter:<model>:free`.
-  Model names/prices/quotas churn; pick live values from each provider console at
-  build time (§18) — that is precisely why chains are configuration, not code.
-- All providers are called through the `openai` SDK with per-provider `base_url`
-  (Gemini's OpenAI-compatible endpoint included; verify at build time, else use
-  `google-genai` for Gemini only). Structured-output mode (`json_object`) is requested
-  where accepted; Pydantic validation is the real guard either way.
+Quote and candidate title/abstract/first-claim are normalised identically:
+Unicode NFKC; curly quotes/dashes → ASCII; lowercase; whitespace runs collapse;
+leading/trailing ellipses/punctuation stripped from the quote; an internal
+`...` splits the quote and each part (≥ `min_quote_chars=20`) must match, in
+order. **No stemming, no stop-word removal** — verbatim means verbatim.
 
-### 10.2 Failure policy
+A covered/partial judgement passes iff the normalised quote is a substring of
+the normalised named field; found in a *different* field of the same document
+it passes but is logged `wrong_field`. `not_covered` needs no quote.
 
-| Condition | Behaviour |
-|---|---|
-| Cache hit | Return stored response; log `hit`. No network call. |
-| HTTP 429 | Mark provider cooling down (respect `Retry-After`, else ~60 s); next provider. |
-| Timeout / 5xx | One retry after short jittered backoff, then next provider. |
-| Model not found (retired) | Log loudly, skip that chain entry for the session. |
-| Invalid JSON | Strip fences → first `{`…last `}` → `json.loads` → Pydantic; on failure, **one** repair retry on the same model carrying the validation error; then next provider. |
-| Everything fails | Raise `LLMUnavailable`; caller degrades (§14) — retrieval-only results with a banner. |
-
-Every attempt (hit/ok/rate_limited/error/invalid_json, provider, model, tier, latency)
-is appended to `llm_calls` (§12) — this log is what per-model quality comparisons read.
-
-### 10.3 Caching
-
-Key = `sha256(model + system + user + params)`; a fallback answer is cached under the
-model that actually produced it. The cache is what makes free-tier budgets survivable
-(repeated eval questions cost zero calls) and runs reproducible.
-
----
-
-## 11. The critic — verbatim trust layer
-
-The judge is an LLM: it will sometimes paraphrase, compress, or invent a quote. The
-critic is deterministic code that does not believe it.
-
-### 11.1 Normalisation and the substring rule
-
-Both the quote and the candidate's title/abstract/first-claim are normalised
-identically:
-
-1. Unicode NFKC.
-2. Curly quotes/apostrophes → ASCII; en/em dashes → `-`.
-3. Lowercase.
-4. All whitespace runs collapse to single spaces; strip ends.
-5. Leading/trailing ellipses and surrounding punctuation stripped from the quote; an
-   internal `...` splits the quote and each part (≥ `min_quote_chars`) must match, in
-   order.
-6. **No stemming, no stop-word removal** — verbatim means verbatim.
-
-A covered/partial judgement passes iff the normalised quote is a **substring** of the
-normalised field it names; if it is found in a *different* field of the same document
-it passes but is logged as `wrong_field`. `not_covered` needs no quote.
-
-### 11.2 Downgrade rules
+### 8.2 Downgrade rules
 
 | Judge said | Check result | Final label |
 |---|---|---|
 | covered / partial | quote found verbatim | unchanged (`ok`) |
 | covered / partial | missing, too short, or not found | **`not_supported`** — logged with fuzzy score |
-| covered / partial | not found, but borderline (below) and second pass confirms | unchanged; displayed quote **replaced by the real source span** (`rescued_by_llm`) |
+| covered / partial | borderline + optional second pass confirms | unchanged; quote **replaced by the real source span** (`rescued_by_llm`) |
 | not_covered | — | `not_covered` (`no_quote_needed`) |
-| Unknown `feature_id` / wrong `doc_id` | — | judgement dropped, logged |
-| Feature absent from judge output | — | `not_covered`, logged as `missing_feature` |
+| Unknown feature/doc, or feature absent from output | — | dropped/`not_covered`, logged |
 
-`not_supported` rows never enter report section 1; for open-space computation they
-count as “no coverage”.
+`not_supported` rows never enter report section 1 and count as “no coverage”
+for open space. The optional LLM second pass (borderline rapidfuzz
+`partial_ratio ≥ fuzzy_borderline=85` only) can rescue a label but **never
+create a quote**; displayed text is always the genuine span. It is off by
+default (`use_llm_second_pass=False`).
 
-### 11.3 Optional LLM second pass (borderline only)
+### 8.3 Metrics
 
-Triggered only when the substring check fails **and** rapidfuzz `partial_ratio`
-between quote and document ≥ `fuzzy_borderline` (default 85, tuned by eyeballing
-failures). A fast-tier yes/no call asks whether the *closest real source span* supports
-the label for the feature. It can rescue a label but **never create a quote**: the
-displayed text is always the genuine span from the source. Off by default; measured
-separately when on.
-
-### 11.4 Critic metrics (per run, aggregated by eval)
-
-- `quotes_total`, `quotes_failed_raw` → **quote-fail rate before the critic** —
-  what users would have seen without it.
-- `quotes_rescued_by_llm`, `labels_downgraded_not_supported`, `wrong_field` count,
-  `missing_feature` count, per-model fail rates (weaker judge models fabricate more).
-- **Quote-fail rate after the critic**: re-run the verbatim check over every quote in
-  the final report. It is 0 by construction; any non-zero value is a bug, reported as
-  such.
+`quotes_total`, `quotes_failed_raw` (failure rate *before* the critic),
+`quotes_rescued_by_llm`, `labels_downgraded_not_supported`, `wrong_field`,
+`missing_feature`, per-model fail rates. Quote-fail rate *after* the critic is
+0 by construction; any non-zero value is a bug.
 
 ---
 
-## 12. Persistence (SQLite, `data/app.db`)
+## 9. LLM layer (`src/llm.py`)
 
-Single local file, WAL journal mode, `check_same_thread=False` for Streamlit threads:
-
-```sql
-CREATE TABLE llm_cache (        -- key = sha256(model + prompt + params)
-  key TEXT PRIMARY KEY, model TEXT, provider TEXT, response TEXT,
-  prompt_tokens INTEGER, output_tokens INTEGER, latency_ms INTEGER,
-  created_at TEXT DEFAULT (datetime('now')));
-CREATE TABLE api_cache (        -- live arXiv / Semantic Scholar responses
-  key TEXT PRIMARY KEY, url TEXT, response TEXT,
-  created_at TEXT DEFAULT (datetime('now')));
-CREATE TABLE llm_calls (        -- every attempt, for debugging + per-model stats
-  id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT DEFAULT (datetime('now')),
-  key TEXT, provider TEXT, model TEXT, tier TEXT,
-  outcome TEXT,                 -- hit | ok | rate_limited | error | invalid_json
-  detail TEXT);
-CREATE TABLE runs (             -- full record of every executed query
-  id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT DEFAULT (datetime('now')),
-  idea_text TEXT, idea_json TEXT, candidates_json TEXT,
-  judgements_json TEXT, critic_json TEXT, report_json TEXT, metrics_json TEXT);
-```
-
-Stored runs are also the audit trail behind every reported evaluation number (§13).
+- **Chains from env:** `FAST_CHAIN` (parse, judge, slice spec, summary,
+  relevance) and `STRONG_CHAIN` (report prose), each a comma list of
+  `provider:model` entries tried in order. All providers go through the
+  OpenAI SDK with per-provider `base_url` (OpenRouter's free models are the
+  default deployment; Gemini/Groq/Mistral supported the same way). Model
+  catalogues churn constantly — chains are configuration, not code, precisely
+  so rotations need no redeploy of logic.
+- **Wrapper behaviour:** cache lookup → call → extract/validate JSON → one
+  repair retry carrying the validation error → store. 429s cool a provider
+  down; timeouts/5xx retry once with jitter; everything failing raises
+  `LLMUnavailable` and callers degrade (raw-query parse, retrieval-only
+  results, template report sections).
+- **Caching:** key = `sha256(model + system + user + max_tokens)` in
+  `llm_cache`; every attempt is appended to `llm_calls`. Summary/relevance
+  have their own document/idea-keyed caches (§10) on top.
+- No keys configured ⇒ retrieval-only mode (raw-text queries, no judging).
 
 ---
 
-## 13. Evaluation
+## 10. Persistence, privacy, security
 
-Evaluation is a designed subsystem, not an afterthought: the retrieval test measures
-whether the right document is found; the grounding test measures whether the judge's
-claims about it are true.
+### 10.1 Dual backend (`src/db.py`)
 
-### 13.1 Retrieval test
+One module, two backends selected by `DATABASE_URL`:
 
-- Select ~30 patents from the frozen corpus (fixed-seed random sample; drop any you
-  cannot understand rather than hand-picking easy ones).
-- For each, **personally write a 2–4 sentence plain-language description as if it were
-  your own new idea** — from one reading, then close the document. Never copy the
-  abstract's phrasing, never include title/number/claim wording, write all descriptions
-  *before* searching any of them, and never use an LLM to paraphrase (that leaks
-  vocabulary and inflates scores). Keep a few with normal technical terms for fairness
-  to BM25. Record these in `eval/queries.jsonl` as
-  `{"qid", "idea", "gold": "<doc_id>", "notes"}`.
-- Run each system; the metric ranks the **patent** list: **Recall@10** (gold patent in
-  top 10?) and **MRR** (1/rank within the fused top 30, 0 if absent). Systems without
-  the reranker emit their fused top 30; the reranker reorders that same top 30.
-- Grid: `{bm25, dense, hybrid, hybrid_rerank} × {expansion, no-expansion}` — 8 rows.
-  No-expansion rows need zero LLM calls; expansion rows need ~30 cached parser calls.
-- Report bootstrap 95% intervals (resample per-query scores); at n≈30 differences
-  under ~0.1 are probably noise — say so. The gold-is-the-source-patent design needs
-  no dev/test split by default; if anything is tuned on these ideas, disclose it or
-  hold out ~10 run once at the end.
+- **Postgres (production):** Supabase via `psycopg` — `prepare_threshold=None`
+  for poolers, `?`→`%s` placeholder translation, standard
+  `INSERT … ON CONFLICT … DO UPDATE` upserts shared with SQLite. Schema is
+  created on first connect; no migration step exists because the app only
+  ever writes through these helpers.
+- **SQLite (local/tests):** WAL file at `DATA_ROOT/app.db` when no
+  `DATABASE_URL` is set. Explicit `path` arguments (tests) always mean SQLite.
 
-Stored bias, stated in results: descriptions written after reading the patent are
-easier than real users' ideas, and other documents describing the same invention count
-as misses under this metric. Both go in the limitations.
+Why Postgres at all: on serverless/container hosts a local SQLite file is
+per-instance and vanishes on scale-down — share links, caches, and run
+history would silently reset. Why keep SQLite: zero-config local dev and
+hermetic tests.
 
-### 13.2 Grounding test
+Tables: `llm_cache`, `llm_calls`, `api_cache`, `summary_cache`
+`(doc_id, model, prompt_version)`, `relevance_cache`
+`(idea_hash, doc_id, model, prompt_version)`, `runs`
+`(run_token, idea_hash, created_at, expires_at, results_json)`.
 
-- Run judge + critic over the top results of the same ideas; report judge call counts,
-  **quote-fail rate before vs. after the critic** (§11.4).
-- **Hand-check 20 random (result, feature) judgements**: label each yourself
-  (covered/partial/not covered) *before* seeing the system's label; report agreement
-  x/20 with a confusion note.
-- One honest failure-case paragraph from real misses (vocabulary mismatch, claim-1
-  truncation, reranker preference, near-duplicate outranking gold, …).
+### 10.2 Privacy rules (load-bearing, not aspirational)
 
-### 13.3 Results artefacts
+- **Idea text is never stored.** Runs store `sha256(idea)` only. Relevance is
+  keyed by that hash + document, so identical ideas share cached relevance
+  without anyone's text persisting. This is a change from the original design,
+  which stored full runs locally — rejected once the app became a hosted,
+  multi-user service.
+- Shareable runs live behind an unguessable `run_token` and **expire**
+  (`purge_expired_runs`, default 30 days).
+- Summaries are a *global* per-document cache (not per-user): a summary
+  generated once serves everyone, which is both cheaper and privacy-neutral.
+- Secrets live only in env vars / git-ignored `.env`; prompts are logged only
+  at DEBUG. Free-tier providers may log prompts — users are warned not to
+  paste a real unpublished invention.
 
-`eval/run_eval.py` prints and writes `eval/results.md` with the 8-row retrieval table
-(recall@10, MRR, median latency) and the grounding table (quotes returned, fail rates,
-rescues if enabled, hand-check agreement, judge models used). Every number in the
-README comes from this file — and nowhere else.
+### 10.3 Licensing
 
-### 13.4 Comparability rules
-
-Numbers are comparable only on the **same corpus version** (more documents = more
-distractors, so recall typically *falls* as the corpus grows). Freeze the corpus
-before final numbers (§6.7); after any corpus or backend change (§16), re-run all rows
-and report the new size beside every number. Never mix rows across backends or corpus
-versions in one table.
+Verify current terms at build time and attribute in the README/UI: HUPD
+(treat as non-commercial share-alike; cite Suzgun et al.; don't re-host raw
+tarballs), arXiv metadata (title/abstract/id, link out), `bge-small-en-v1.5`
+and the MiniLM reranker (model-card terms), this codebase MIT (`LICENSE`).
 
 ---
 
-## 14. Error handling and graceful degradation
+## 11. Deployment (Vercel Container)
 
-| Failure | Behaviour |
-|---|---|
-| Index files missing | “Build indexes first: `python -m src.agents.retriever build`” |
-| Idea < 20 characters | Inline warning; no calls made |
-| Parser invalid after retry | Raw-text query path + banner (§8.1) |
-| All LLM providers down | Retrieval-only report (ranked lists, no judgements) + banner |
-| Judge response invalid twice for a doc | Skip that doc, count it in metrics |
-| Writer fails / cites unknown ids | Template sections 2–3; section 1 (code-built) unaffected |
-| Live lookup fails | Local corpus only; noted in debug panel |
-| Anything else | Log traceback (DEBUG), short friendly UI message, never expose keys/headers |
+`Dockerfile.vercel` is the single deployment artifact: a multi-stage build
+(Node builds the SPA → slim Python 3.12 stage with `requirements.txt`, the
+`src/` tree, `frontend/dist`, and **both ONNX models pre-cached in the image**)
+listening on `$PORT` (default 80). One Vercel project, framework preset
+**Container** (the `Dockerfile.vercel` filename selects it), root directory =
+repo root, no manual build commands.
 
-Invariants: the disclaimer is always rendered; failed-quote evidence is shown struck
-through, never hidden; secrets never appear in logs, UI, or stored runs.
+**Why a container, after trying the alternatives:** the backend was first
+deployed as a Vercel *Python Function* (`pyproject.toml` entrypoint +
+`vercel.json`). That hit hard platform walls: PyTorch blew the bundle limits,
+the filesystem is read-only except 500 MB of `/tmp` (the 943 MB feather alone
+doesn't fit), and background build threads freeze/die between requests. The
+container runtime lifts the bundle limit (15 GB image), serves the frontend
+same-origin (no CORS/`VITE_API_BASE`), and keeps a real server process alive
+per instance. HF Docker Spaces was also evaluated (free CPU Basic tier) — it
+works with the same image shape, but splits frontend/backend hosting; Vercel
+consolidation won. The old Python-function configs were removed, not kept.
+
+Runtime shape and its consequences:
+
+- `DATA_DIR` (default `/home/user/app/data` in-image) is a scratch cache:
+  base files and slices are pulled from Blob on miss/instance start
+  (`ensure_base_data`), built slices upload back. Nothing durable lives
+  locally — by design (§5.5, §10).
+- Blob credentials on Vercel come from connecting the store to the project
+  (OIDC injected by the platform; the SDK resolves it per call). The app also
+  accepts `BLOB_READ_WRITE_TOKEN` (set explicitly on the project; required by
+  the local publish script, which runs outside Vercel).
+- Hobby limits still bind: 2 GB RAM / 1 vCPU, 300 s per request, scale-to-zero
+  after ~5 idle minutes, monthly CPU/memory quotas. Cold starts re-pull local
+  data and reload ONNX models — the slim image exists largely to make that
+  cheap. New-slice *building* (multi-GB tarballs, minutes of embedding) does
+  not reliably fit; pre-built slices do. Full builds belong on a
+  disk-backed host running the same image.
+- Free Supabase projects pause after a week idle — ping `/health` daily.
+
+Local development mirrors production two ways: uvicorn + Vite dev server
+(hot reload), or `docker build -f Dockerfile.vercel` + `docker run`
+(the exact deployed artifact). See `README.md`.
 
 ---
 
-## 15. Security, privacy, and licensing
+## 12. Evaluation and testing — current state (honest)
 
-- **Secrets:** `.env`, Kaggle/Google credentials, `data/`, and logs are git-ignored
-  before the first commit; run a secret scan before every push; rotate any key that
-  ever reaches a commit. Prompts are logged only at DEBUG; keys/headers never.
-- **Privacy:** free-tier LLM providers may log or train on prompts — the UI warns users
-  not to paste a real unpublished invention. Runs stay in the local `data/app.db`
-  (git-ignored), with a clear-cache control. Never deploy publicly on personal keys.
-- **Licences** — verify current terms at build time and attribute in the README/UI:
-
-  | Source | Terms to respect |
-  |---|---|
-  | HUPD | Conflicting card/metadata labels → treat as non-commercial share-alike; cite Suzgun et al.; do not re-host raw data |
-  | arXiv metadata | Metadata terms per source page; store title/abstract/id only, link out, acknowledge arXiv/Cornell |
-  | OpenAlex | CC0 — acknowledge |
-  | Semantic Scholar | API terms per site — check before storing abstracts; attribute AI2 |
-  | Google Patents public data | CC BY 4.0 (IFI CLAIMS Patent Services and Google) — attribute exactly |
-  | `bge-small-en-v1.5` / reranker | Model-card terms (check reranker data terms); credit BAAI etc. |
-  | This codebase | MIT or Apache-2.0 (`LICENSE` file) |
+- **Unit/integration tests exist and are the regression net:** `tests/` covers
+  RRF fusion, rerank gating, NumPy-vector dense search, parser, judge/critic
+  (verbatim rules, paraphrase must fail), writer/orchestrator with fakes,
+  slices (validation, store, router with fake adapters), hub/Blob storage
+  (fake clients), DB (SQLite always; Postgres only when `TEST_DATABASE_URL`
+  is set), LLM wrapper (stubbed providers), and deployment config. 63 passed,
+  1 skipped at last full run.
+- **Retrieval smoke:** `python -m src.agents.retriever search "<query>"`
+  prints reranked top-10 — manual checks only.
+- **Formal evaluation harness: not built yet.** The original design (§13 of
+  v1: ~30 hand-written gold ideas, Recall@10/MRR grid, grounding hand-check)
+  remains the plan, not a shipped artefact — there is no `eval/` directory.
+  Until it exists, quality numbers (including the `-1.0` rerank gate, calibrated
+  on ad-hoc probes) should be treated as provisional. Building it is the top
+  open item (§14).
 
 ---
 
-## 16. Scaling the corpus
+## 13. Decision log — approaches tried or evaluated
 
-Defaults are a starting size, not a ceiling: raise `max_patents`/`max_papers`, widen
-CPC prefixes or years, rebuild (§6.7). The switches below exist so growth is a config
-change plus a rebuild — *(all figures here are estimates; measure on your machine)*.
+“Tried” = implemented and run in this repo; “evaluated” = analysed with
+docs/limits and rejected or deferred. Nothing here is claimed measured unless
+noted.
 
-### 16.1 Storage per 100k documents (estimate)
-
-| Item | Per 100k docs | Notes |
+| Decision | Tried / evaluated | Outcome and reason |
 |---|---|---|
-| FAISS FlatIP, 384-dim float32 | ~150 MB | The vectors themselves |
-| HNSW (M=32) | ~150 MB + ~25–30 MB graph | |
-| IVF-PQ (e.g. 48-byte codes) | ~5–10 MB | At some recall cost |
-| Parquet text | ~100–300 MB (patents) | Papers ≈ half |
-| `rank_bm25` in RAM | ~1–3 GB | Python dicts/doc — first thing to break |
-| `bm25s` / SQLite FTS5 | ~text size, on disk | Sparse/on-disk inverted indexes |
-
-### 16.2 FAISS: when to leave exact search
-
-| Vectors/index | Suggested index | Why |
-|---|---|---|
-| up to ~200k–500k | `IndexFlatIP` (exact) | Milliseconds/query; exact; nothing to tune |
-| ~500k – a few million | `IndexHNSWFlat` (M=32, efSearch 64–256) | Near-flat recall; no training; more RAM |
-| millions+, low RAM | `IndexIVFFlat` / `IndexIVFPQ` | `nlist ≈ 4–16·√N`; train on ≥30–50×`nlist`; tune `nprobe` |
-
-Switch only when flat is *measurably* slow (>~100 ms/query) or doesn't fit; on switching,
-measure recall-vs-flat on 200 sample queries (aim ≥0.95) and re-run eval (§13.4).
-Keep raw vectors (float16 `.npy` shards) so any index rebuilds without re-embedding.
-
-### 16.3 Embedding at scale
-
-Batch-encode from Parquet in shards with atomic checkpoint files (skip existing shards
-on resume; write-temp-then-rename so a crash never leaves a half shard). Laptop CPU
-encodes on the order of tens–~150 short docs/s at 256 tokens *(measure)* — minutes at
-default scale, tens of minutes per 100k; a free GPU session is ~10× faster. Query-side
-encoding stays on CPU (milliseconds).
-
-### 16.4 BM25 at scale
-
-| Backend | Regime | Notes |
-|---|---|---|
-| `rank_bm25` | ≤ ~50k docs/index | Scores every doc per query; Python-dict memory |
-| `bm25s` | to a few million | Same scoring, sparse scipy matrix, on disk; easiest swap (keep tokeniser) |
-| SQLite FTS5 | incremental/low-RAM | `bm25()` rank function; different tokeniser/defaults — re-run eval after switching (escape `MATCH` input) |
-
-### 16.5 Updates: rebuild from shards, don't mutate
-
-Embed only new documents into new shards; rebuild FAISS/BM25 artifacts from the shard
-set (BM25 IDF changes globally on any add, so it always rebuilds; FTS5 is the exception
-that supports incremental `INSERT`/`DELETE`). Each rebuild emits a fresh manifest
-(§6.7) and bumps `corpus_version`.
-
-### 16.6 Reranker/judge cost does not scale with corpus
-
-Reranking is always 30→10 per type; judging is capped by `n_judge_per_type`. Corpus
-growth costs only index-build time and BM25/ANN query latency.
+| UI: one-page Streamlit monolith → React SPA + FastAPI | Streamlit was the original design; React+FastAPI shipped | Interactive timeline, same-origin deployment, and a real API for share links outweigh Streamlit's single-process simplicity |
+| One locked corpus slice | Shipped first (medical imaging, §5.1) | Fails every out-of-slice idea → kept as base/fallback only |
+| Idea-driven slices | Implemented (`src/slices/`) | Corpus follows the idea under deterministic validation; LLM never supplies documents |
+| Papers via Kaggle bulk dump | Notebook builder tried (`notebooks/kaggle_arxiv_build.py`) | Not adopted: stale/heavy bulk corpus vs fresh per-slice Atom API at slice scale |
+| Dense stack: `sentence-transformers` + FAISS | Implemented originally | Replaced: PyTorch image/import/RAM cost at 2 GB container limits; exact NumPy cosine is equivalent at ≤5k docs/block (suite 45 s → 12 s) |
+| BM25-only / dense-only retrieval | Evaluated (+ ablation grid planned) | Hybrid chosen: exact vocabulary + paraphrase recall; RRF avoids score calibration |
+| Document chunking | Evaluated | Rejected: breaks quote-to-field provenance the critic depends on |
+| Reranker model size (MiniLM vs bge-reranker-base) | MiniLM shipped; base evaluated on paper | MiniLM via ONNX is ~free at our list sizes (≤30/type); revisit only if hand-checks show ranking errors |
+| Relevance gate at −1.0 | Calibrated on in/out-of-slice probes; implemented | Prevents forced irrelevant top-15s. Needs re-probe after ONNX switch (§12) |
+| SQLite only | Shipped originally | Replaced in production: per-instance files break share links/caches serverless → dual backend, SQLite kept for local/tests |
+| File storage: HF **Dataset** (git) → HF **Bucket** → Vercel Blob | Dataset considered; bucket implemented; Blob implemented (primary) | Mutable append without git commits (bucket); then platform consolidation + OIDC + Python SDK (Blob). HF bucket kept as fallback. Blob Hobby quota (1 GB) currently blocks tarball hosting |
+| Vercel Python Functions | Deployed, then replaced | 500 MB bundle vs PyTorch, read-only FS vs 943 MB feather, frozen background threads |
+| HF Docker Spaces | Evaluated (free CPU Basic) | Viable generic-Docker option; not chosen — splits hosting, Vercel container consolidates frontend+backend+storage auth |
+| Single LLM provider / fixed models | Evaluated | Env-configured multi-provider chains: free-model churn and 429s are absorbed by fallback, no code redeploy |
+| Hosted embeddings/vector DBs (APIs, Qdrant, pgvector…) | Evaluated on paper | Rejected at current scale: local ONNX + in-process NumPy is simpler, private, and free; revisit if corpus ≫100k docs |
+| HNSW/IVF indices, `bm25s`/FTS5 | Evaluated (§14) | Deferred until measured latency/memory at larger scale demands them |
 
 ---
 
-## 17. Testing
+## 14. Limitations and open decisions
 
-`pytest -q`, focused on the deterministic core (the pipeline's trust properties):
-
-- `test_rrf.py` — hand-computed fusion example.
-- `test_critic.py` — exact match, whitespace/curly-quote/dash normalisation, ellipsis
-  parts, too-short quote, paraphrase **must fail**, wrong-field acceptance+logging.
-- `test_first_claim.py` — claim-1 extraction on representative claim strings.
-- `test_schemas.py` — feature/query count bounds enforced; judge quote required iff
-  covered/partial.
-- Cache test: identical `llm()` call twice → second is a `hit`, zero network.
-
-Integration behaviour (retrieval quality, judge agreement) is evaluated, not unit
-tested (§13).
-
----
-
-## 18. Limitations, assumptions, open decisions
-
-**Inherent limitations**
-
-- One English-language technology slice; “no coverage found” means none *in this corpus*.
-- Embedder truncation can cut claim 1 (256-token default) — BM25 still sees full text.
-- The judge's `partial` band is genuinely fuzzy; hand-check agreement (§13.2) is the
-  honest measure of it, with a single labeller.
-- Retrieval eval ideas are written after reading their gold patents (easier than real
-  usage); n≈30 makes small gaps noise.
-
-**Open decisions (resolve by measurement, then record here)**
-
-1. Final slice: CPC prefixes, years, paper categories/keywords (§6.1 counts).
-2. Live provider model names + chain order/limits per tier (§10) — consoles churn.
-3. Reranker model (MiniLM vs bge-reranker-base) by latency/quality (§7.4).
-4. bge query-instruction prefix on/off; `max_seq_length` 256 vs 384/512 (§7.1–7.2).
-5. `n_judge_per_type` under real free-tier quotas (§8.3); `fuzzy_borderline` (§11.3).
-6. Whether `cpc_hints` should boost matching patents (§8.1) — currently display-only.
-7. Corpus growth triggers (§16) once measured latencies justify switching backends.
-
----
-
-## Appendix — Glossary
-
-- **BM25** — classic lexical ranking over term frequencies; strong on exact technical
-  vocabulary, blind to synonyms.
-- **Dense retrieval** — embedding documents/queries into vectors and searching by
-  cosine similarity; captures paraphrase, can miss exact terms. Hybrid = both.
-- **RRF (Reciprocal Rank Fusion)** — merges ranked lists by rank only (§7.4).
-- **Cross-encoder reranker** — a model that reads query+document *together* to rescore
-  a shortlist; far more accurate than bi-encoder retrieval, too slow for full corpus.
-- **Verbatim quote / critic** — a supporting quotation checked character-for-character
-  against the source by deterministic code (§11).
-- **Recall@10 / MRR** — fraction of eval ideas whose gold patent appears in the top 10,
-  and mean reciprocal rank of the gold patent (§13.1).
-- **CPC** — Cooperative Patent Classification; the label space defining the slice.
-- **Corpus freeze** — fixing corpus version before measuring, so numbers stay comparable
-  (§6.7, §13.4).
+- **No formal eval harness yet** (§12) — the biggest known gap. Build the
+  gold-idea retrieval + grounding evaluation before trusting threshold tuning.
+- **Rerank gate recalibration** after the torch→ONNX switch (same weights,
+  slightly different scores).
+- **`max_seq_length`** in `Cfg` is retained from the sentence-transformers era
+  but no longer wired into the fastembed adapter (model-native truncation
+  applies) — either wire it or remove it.
+- **Slice building on Vercel** is unreliable for tarball-sized inputs
+  (300 s / ephemeral disk); pre-built slices are fine. Decide: Pro limits,
+  a disk-backed builder host, or accept rebuild-on-miss.
+- **Blob quota:** tarballs/feather (≈5.8 GB) exceed Hobby Blob; either Pro
+  (usage-based, cheap) or keep raw data in the HF bucket (100 GB free) and
+  Blob for parquets/slices only.
+- **Scaling triggers (§16 of v1, still valid in spirit):** if a block grows
+  past ~200k vectors, reintroduce an ANN index (FAISS HNSW) and re-measure
+  recall vs exact; if BM25 RAM hurts, swap `rank_bm25` → `bm25s`/FTS5 behind
+  the same tokeniser interface. Corpus growth is a rebuild + republish, never
+  in-place mutation.
+- **Judge band fuzziness:** `partial` is genuinely borderline; the hand-check
+  agreement number (once eval exists) is the honest measure.
+- Semantic Scholar/OpenAlex top-ups and Google Patents remain unimplemented
+  options behind the adapter interface.
