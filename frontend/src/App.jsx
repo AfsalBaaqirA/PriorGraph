@@ -7,6 +7,7 @@ import {
   ShieldAlert,
   Sparkles,
 } from "lucide-react";
+import { Analytics } from "@vercel/analytics/react";
 import "./App.css";
 import { API_BASE, apiPost } from "./api";
 import Header from "./components/Header";
@@ -332,6 +333,7 @@ export default function App() {
           )}
         </main>
       </div>
+      <Analytics />
     </MotionConfig>
   );
 }
